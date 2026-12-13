@@ -182,6 +182,7 @@ npm run deploy         # vite build && wrangler deploy
 - Targets must be `http(s)`, without credentials, and not localhost / private / reserved IPs / IPv6 literals / `.local`-style names (the fixture is always allowed). Hostnames that resolve to private IPs are not detected.
 - Per-site cooldown (`AUDIT_COOLDOWN_SECONDS`, default 120), plus the daily cap with its demo reserve and the per-IP limit (see *Access and rate limits*), kept in the `AuditQuota` Durable Object.
 - Collected evidence never stores PII values: known PII parameters (`ud[em]`, `em`, `ph`, …) are replaced by shape descriptors such as `<sha256>` or `<redacted:email:len=20>`.
+- AI Gateway stores each Workers AI request and response in the account's gateway logs. For the explanations that means a finding's title, expected/actual and (redacted) evidence; for chat, the user's messages and the site's findings. That's harmless for the demo shop, but findings for real sites pass through it too. Set `AI_GATEWAY` to `""` to bypass the gateway, or turn off logging in the gateway's settings.
 
 ## Roadmap
 
