@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { runChecks } from "../../src/checks";
-import { findingSignature, findingsFingerprint, questionKey, suggestedQuestions } from "../../src/shared/chat-cache";
+import {
+  fillMeasuredValues,
+  findingSignature,
+  findingsFingerprint,
+  findingsMeasuredValues,
+  measuredValues,
+  questionKey,
+  slotMeasuredValues,
+  suggestedQuestions
+} from "../../src/shared/chat-cache";
 import { priorityOrder } from "../../src/shared/priority";
 import { brokenEvidence } from "./helpers";
 
@@ -46,5 +55,30 @@ describe("saved chat answers", () => {
     expect(qs).toEqual(["Which finding should I fix first?", "Summarize the audit", "Why is GW-1 failing?", "How do I fix ZR-1?"]);
     for (const q of qs) expect(questionKey(q)).not.toBeNull();
     expect(suggestedQuestions([])).toEqual([]);
+  });
+
+  it("a reused explanation shows the current run's measured values", () => {
+    const then = "CLS 0.31 from 2 shift(s); shifted: div#banner (240px)";
+    const now = "CLS 0.27 from 3 shift(s); shifted: div#banner (260px)";
+    expect(measuredValues(then)).toEqual(["0.31", "2", "240"]);
+    const stored = slotMeasuredValues(
+      "PF-1: the GA4 consent banner shifts the page (CLS 0.31, 2 shifts, 240px tall). Reserve the space; 1 CSS rule fixes it.",
+      measuredValues(then)
+    );
+    expect(stored).not.toMatch(/0\.31|240/);
+    expect(fillMeasuredValues(stored, measuredValues(now))).toBe(
+      "PF-1: the GA4 consent banner shifts the page (CLS 0.27, 3 shifts, 260px tall). Reserve the space; 1 CSS rule fixes it."
+    );
+    expect(fillMeasuredValues("written before slots: CLS 0.31", measuredValues(now))).toBe("written before slots: CLS 0.31");
+  });
+
+  it("saved answers slot only distinctive values across all findings", () => {
+    const values = findingsMeasuredValues([
+      { ...findings[0], actual: "CLS 0.31 from 2 shift(s)" },
+      { ...findings[1], actual: "120 requests, 2 blocked" }
+    ]);
+    const stored = slotMeasuredValues("Fix these 2 first: CLS is 0.31 and 120 requests go out.", values, { distinctive: true });
+    expect(stored).toMatch(/^Fix these 2 first: CLS is ⟦m\d⟧ and ⟦m\d⟧ requests/);
+    expect(fillMeasuredValues(stored, values)).toBe("Fix these 2 first: CLS is 0.31 and 120 requests go out.");
   });
 });

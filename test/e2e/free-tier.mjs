@@ -2,7 +2,9 @@
 // suggested questions are pre-answered once per findings fingerprint and served
 // without a model call; a new question is answered once and then served from
 // saved answers in another browser's thread; re-audits and resolve → re-open
-// reuse the stored AI explanations (no new neurons).
+// reuse the stored AI explanations (no new neurons); the daily demo refresh
+// (reset to broken + system audit, same steps as refreshDemo at 05:30 UTC)
+// reuses the 4 pre-answered suggestions when the open findings are unchanged.
 //   node test/e2e/free-tier.mjs   (needs the app and the fixture running)
 import assert from "node:assert/strict";
 import { APP, auditFixture, fixtureAdmin, fixtureHost, openFindings } from "../../scripts/lib.mjs";
@@ -44,6 +46,7 @@ await fixtureAdmin("reset", { mode: "broken" });
 await auditFixture("/");
 const first = await explanations();
 assert.ok(Object.values(first).every((e) => e.startsWith("llm:")), "the first audit writes AI explanations");
+assert.ok(Object.values(first).every((e) => !e.includes("⟦")), "measured-value slots are filled before display");
 
 // 1. Suggested questions: pre-answered during the audit, served without a model call.
 const { suggestions } = await demoState();
@@ -72,3 +75,19 @@ await auditFixture("/");
 assert.deepEqual(await explanations(), first, "re-opened and unchanged findings keep their AI explanations");
 assert.equal((await aiStatus()).neurons, neurons, "re-audits after a reset make no Workers AI calls");
 console.log("PASS explanations: reused across re-audits and resolve → re-open (0 neurons)");
+
+// 4. Daily demo refresh with unchanged findings: the suggested_answers step finds all
+//    4 answers saved for this fingerprint and makes no call; the chips still answer from them.
+const daily = await aiStatus();
+await fixtureAdmin("reset", { mode: "broken" });
+await auditFixture("/");
+assert.deepEqual((await demoState()).suggestions, suggestions, "same findings, same suggested questions");
+for (const s of suggestions) {
+  const text = await ask(threadName(), s);
+  assert.match(text, SAVED, `after the daily refresh, served from saved answers: ${s}`);
+  assert.ok(!text.includes("⟦"), "saved answers show filled values");
+}
+const after = await aiStatus();
+assert.equal(after.neurons, daily.neurons, "the daily refresh audit and the 4 suggestions cost 0 neurons");
+assert.equal(after.chatAnswers, daily.chatAnswers, "and no AI chat answers");
+console.log("PASS daily refresh: 4 pre-answered suggestions reused, 0 neurons");

@@ -2,7 +2,7 @@ import type { CheckResult, Finding, Severity } from "../checks";
 import type { FixProposal } from "../checks/fixes";
 import type { FixRecord, FixStatus } from "../shared/approval";
 import type { AuditSnapshot } from "../shared/audit-diff";
-import { findingSignature } from "../shared/chat-cache";
+import { fillMeasuredValues, findingSignature, measuredValues, slotMeasuredValues } from "../shared/chat-cache";
 import { type AuditEvidence, DEFAULT_SITE_CONFIG, type SiteConfig } from "../shared/evidence";
 
 const SCHEMA = [
@@ -144,7 +144,8 @@ export class SiteDb {
     if (!row) return;
     this.sql.exec(
       "UPDATE findings SET explanation_md = ?, explanation_source = ?, explained_sig = ? WHERE host = ? AND id = ? AND subject = ?",
-      text,
+      // Measured values are stored as slots and filled from the current finding on read (withExplanation).
+      slotMeasuredValues(text, measuredValues(row.actual)),
       source,
       findingSignature(row),
       host,
@@ -351,7 +352,8 @@ export class SiteDb {
          FROM findings WHERE status = 'open' OR last_seen >= ? ORDER BY status, id`,
         since
       )
-      .toArray();
+      .toArray()
+      .map(withExplanation);
   }
 
   isOpen(findingKey: string): boolean {
@@ -459,9 +461,15 @@ export class SiteDb {
            explanation_md, explanation_source
          FROM findings WHERE status = 'open'`
       )
-      .toArray();
+      .toArray()
+      .map(withExplanation);
     return rows.sort(
       (a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity) || a.id.localeCompare(b.id)
     );
   }
+}
+
+/** A reused explanation shows this run's measured values, not the ones it was written for. */
+function withExplanation(row: FindingRow): FindingRow {
+  return row.explanation_md ? { ...row, explanation_md: fillMeasuredValues(row.explanation_md, measuredValues(row.actual)) } : row;
 }

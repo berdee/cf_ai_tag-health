@@ -20,7 +20,15 @@ import {
   webhookPermission
 } from "../shared/access";
 import { APPLY_FIX_TOOL, type ApprovalDecision, answeredApprovals, fixtureChangeFor, gateApplyFix } from "../shared/approval";
-import { SAVED_ANSWER_NOTE, findingsFingerprint, questionKey, suggestedQuestions } from "../shared/chat-cache";
+import {
+  SAVED_ANSWER_NOTE,
+  fillMeasuredValues,
+  findingsFingerprint,
+  findingsMeasuredValues,
+  questionKey,
+  slotMeasuredValues,
+  suggestedQuestions
+} from "../shared/chat-cache";
 import { priorityOrder } from "../shared/priority";
 import { type AuditDiff, diffAudits } from "../shared/audit-diff";
 import { type AuditEvidence, DEFAULT_SITE_CONFIG, type Json, type SiteConfig } from "../shared/evidence";
@@ -665,12 +673,14 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
     return JSON.stringify(this.chatContext());
   }
 
+  /** Saved answers keep measured values as slots, filled from the current findings (see slotMeasuredValues). */
   cachedAnswer(fingerprint: string, key: string): string | null {
-    return this.db.cachedAnswer(fingerprint, key);
+    const saved = this.db.cachedAnswer(fingerprint, key);
+    return saved && fillMeasuredValues(saved, findingsMeasuredValues(this.db.openFindings()));
   }
 
   saveAnswer(fingerprint: string, key: string, text: string) {
-    this.db.saveAnswer(fingerprint, key, text);
+    this.db.saveAnswer(fingerprint, key, slotMeasuredValues(text, findingsMeasuredValues(this.db.openFindings()), { distinctive: true }));
   }
 
   private suggestions(): string[] {
@@ -685,13 +695,18 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
     if (!this.isFixture) return 0;
     const ctx = this.chatContext();
     let saved = 0;
+    let reused = 0;
     for (const question of this.suggestions()) {
       const key = questionKey(question);
-      if (!key || this.db.cachedAnswer(ctx.fingerprint, key)) continue;
+      if (!key) continue;
+      if (this.db.cachedAnswer(ctx.fingerprint, key)) {
+        reused++;
+        continue;
+      }
       try {
         const { text } = await generateText({ model: aiModel(this.env, "chat"), system: chatSystem(ctx), prompt: question });
         if (text.trim()) {
-          this.db.saveAnswer(ctx.fingerprint, key, text.trim());
+          this.saveAnswer(ctx.fingerprint, key, text.trim());
           saved++;
         }
       } catch (err) {
@@ -700,6 +715,7 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
         break;
       }
     }
+    console.log(JSON.stringify({ event: "suggested_answers", ok: true, fingerprint: ctx.fingerprint, saved, reused }));
     return saved;
   }
 
