@@ -12,3 +12,6 @@ export function siteKey(input: string): string | null {
     return null;
   }
 }
+
+/** Agent instance behind the app root: a site-less chat that routes "audit <url>" to the site's agent. */
+export const HOME_SITE = "home";

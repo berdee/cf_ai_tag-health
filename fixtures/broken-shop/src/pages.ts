@@ -10,7 +10,7 @@ header a{color:inherit;text-decoration:none;margin-left:16px}main{max-width:880p
 button,.btn{background:#ea580c;color:#fff;border:0;border-radius:8px;padding:8px 14px;font-size:14px;cursor:pointer;text-decoration:none;display:inline-block}
 .banner{background:#1c1917;color:#fff;padding:20px 24px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;min-height:120px}
 .banner p{margin:0}.banner-actions{display:flex;gap:8px}.banner #consent-deny{background:#57534e}
-.banner-fixed{position:fixed;left:0;right:0;bottom:0;z-index:10}.banner-inflow{position:relative}
+.banner-fixed{position:fixed;left:0;right:0;bottom:0;z-index:10}.banner-inflow{position:relative;min-height:240px}
 footer{color:#78716c;font-size:12px;padding:24px;text-align:center}
 `;
 

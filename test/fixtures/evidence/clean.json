@@ -1,8 +1,44 @@
 {
-  "version": 1,
+  "version": 2,
   "target": "https://fixture.test/",
   "host": "fixture.test",
-  "collectedAt": 1797179325131,
+  "collectedAt": 1797180990153,
+  "config": {
+    "gatewayPath": "/gtag-gw",
+    "gatewaySetUpTag": false,
+    "zaraz": "on",
+    "zarazPath": "/zr/i.js",
+    "ecommercePath": "/checkout?test=purchase"
+  },
+  "probes": [
+    {
+      "name": "gateway_script",
+      "url": "https://fixture.test/gtag-gw/gtag/js?id=G-FIXTURE01",
+      "status": 200,
+      "contentType": "text/javascript; charset=utf-8",
+      "firstBytes": "/* Google tag (fixture stand-in served via tag gateway) */\nwindow.__gatewayTagLoaded = true;\n",
+      "redirects": [],
+      "timingMs": 14
+    },
+    {
+      "name": "gateway_health",
+      "url": "https://fixture.test/gtag-gw/healthy",
+      "status": 200,
+      "contentType": "text/plain",
+      "firstBytes": "ok",
+      "redirects": [],
+      "timingMs": 10
+    },
+    {
+      "name": "zaraz_script",
+      "url": "https://fixture.test/zr/i.js",
+      "status": 200,
+      "contentType": "text/javascript; charset=utf-8",
+      "firstBytes": "(function () {\n  var consent = {};\n  window.zaraz = {\n    track: function () {},\n    set: function () {},\n    consent: {\n      get: function (k) { return consent[k]; },\n      set: function (o) { for (",
+      "redirects": [],
+      "timingMs": 8
+    }
+  ],
   "runs": {
     "noConsent": {
       "label": "no_consent",
@@ -10,6 +46,99 @@
       "finalUrl": "https://fixture.test/",
       "consentClickedAt": null,
       "consentSelector": null,
+      "requests": [
+        {
+          "t": 2,
+          "url": "https://fixture.test/",
+          "method": "GET",
+          "resourceType": "document",
+          "firstParty": true,
+          "stubbed": false,
+          "status": 200
+        },
+        {
+          "t": 10,
+          "url": "https://fixture.test/zr/i.js",
+          "method": "GET",
+          "resourceType": "script",
+          "firstParty": true,
+          "stubbed": false,
+          "initiator": "https://fixture.test/",
+          "status": 200
+        },
+        {
+          "t": 10,
+          "url": "https://fixture.test/gtag-gw/gtag/js?id=G-FIXTURE01",
+          "method": "GET",
+          "resourceType": "script",
+          "firstParty": true,
+          "stubbed": false,
+          "initiator": "https://fixture.test/",
+          "status": 200
+        },
+        {
+          "t": 10,
+          "url": "https://fixture.test/assets/shop-tags.js",
+          "method": "GET",
+          "resourceType": "script",
+          "firstParty": true,
+          "stubbed": false,
+          "initiator": "https://fixture.test/",
+          "status": 200
+        },
+        {
+          "t": 25,
+          "url": "https://fixture.test/favicon.ico",
+          "method": "GET",
+          "resourceType": "other",
+          "firstParty": true,
+          "stubbed": false,
+          "status": 404
+        }
+      ],
+      "dataLayer": [
+        {
+          "t": 17,
+          "source": "dataLayer",
+          "command": "consent",
+          "args": [
+            "default",
+            {
+              "ad_storage": "denied",
+              "analytics_storage": "denied",
+              "ad_user_data": "denied",
+              "ad_personalization": "denied"
+            }
+          ]
+        },
+        {
+          "t": 17,
+          "source": "dataLayer",
+          "command": "js",
+          "args": [
+            "2026-12-13T16:56:20.152Z"
+          ]
+        },
+        {
+          "t": 17,
+          "source": "dataLayer",
+          "command": "config",
+          "args": [
+            "G-FIXTURE01"
+          ]
+        }
+      ],
+      "layoutShifts": [],
+      "zarazDefined": true,
+      "errors": [],
+      "truncated": false
+    },
+    "consented": {
+      "label": "consented",
+      "url": "https://fixture.test/",
+      "finalUrl": "https://fixture.test/",
+      "consentClickedAt": 637,
+      "consentSelector": "#consent-accept",
       "requests": [
         {
           "t": 1,
@@ -27,6 +156,7 @@
           "resourceType": "script",
           "firstParty": true,
           "stubbed": false,
+          "initiator": "https://fixture.test/",
           "status": 200
         },
         {
@@ -36,6 +166,7 @@
           "resourceType": "script",
           "firstParty": true,
           "stubbed": false,
+          "initiator": "https://fixture.test/",
           "status": 200
         },
         {
@@ -45,100 +176,11 @@
           "resourceType": "script",
           "firstParty": true,
           "stubbed": false,
+          "initiator": "https://fixture.test/",
           "status": 200
         },
         {
-          "t": 25,
-          "url": "https://fixture.test/favicon.ico",
-          "method": "GET",
-          "resourceType": "other",
-          "firstParty": true,
-          "stubbed": false,
-          "status": 404
-        }
-      ],
-      "dataLayer": [
-        {
-          "t": 18,
-          "source": "dataLayer",
-          "command": "consent",
-          "args": [
-            "default",
-            {
-              "ad_storage": "denied",
-              "analytics_storage": "denied",
-              "ad_user_data": "denied",
-              "ad_personalization": "denied"
-            }
-          ]
-        },
-        {
-          "t": 18,
-          "source": "dataLayer",
-          "command": "js",
-          "args": [
-            "2026-12-13T16:28:38.625Z"
-          ]
-        },
-        {
-          "t": 18,
-          "source": "dataLayer",
-          "command": "config",
-          "args": [
-            "G-FIXTURE01"
-          ]
-        }
-      ],
-      "layoutShifts": [],
-      "zarazDefined": true,
-      "errors": [],
-      "truncated": false
-    },
-    "consented": {
-      "label": "consented",
-      "url": "https://fixture.test/",
-      "finalUrl": "https://fixture.test/",
-      "consentClickedAt": 642,
-      "consentSelector": "#consent-accept",
-      "requests": [
-        {
-          "t": 2,
-          "url": "https://fixture.test/",
-          "method": "GET",
-          "resourceType": "document",
-          "firstParty": true,
-          "stubbed": false,
-          "status": 200
-        },
-        {
-          "t": 9,
-          "url": "https://fixture.test/zr/i.js",
-          "method": "GET",
-          "resourceType": "script",
-          "firstParty": true,
-          "stubbed": false,
-          "status": 200
-        },
-        {
-          "t": 9,
-          "url": "https://fixture.test/gtag-gw/gtag/js?id=G-FIXTURE01",
-          "method": "GET",
-          "resourceType": "script",
-          "firstParty": true,
-          "stubbed": false,
-          "status": 200
-        },
-        {
-          "t": 10,
-          "url": "https://fixture.test/assets/shop-tags.js",
-          "method": "GET",
-          "resourceType": "script",
-          "firstParty": true,
-          "stubbed": false,
-          "status": 200
-        },
-        {
-          "t": 670,
+          "t": 652,
           "url": "https://www.google-analytics.com/g/collect?v=2&tid=G-FIXTURE01&cid=1234567890.1700000000&_s=1&en=page_view&dl=https%3A%2F%2Ffixture.test%2F&dt=Home%20%C2%B7%20Broken%20Shop&gcd=13t3t3t3t5l1&gcs=G111",
           "method": "GET",
           "resourceType": "image",
@@ -149,18 +191,7 @@
           "status": 204
         },
         {
-          "t": 670,
-          "url": "https://www.facebook.com/tr?id=000000FIXTURE&ev=PageView&noscript=1",
-          "method": "GET",
-          "resourceType": "image",
-          "firstParty": false,
-          "stubbed": true,
-          "vendor": "meta",
-          "vendorKind": "collect",
-          "status": 204
-        },
-        {
-          "t": 670,
+          "t": 652,
           "url": "https://www.facebook.com/tr?id=000000FIXTURE&ev=PageView&ud%5Bem%5D=%3Csha256%3E&ud%5Bph%5D=%3Csha256%3E",
           "method": "GET",
           "resourceType": "image",
@@ -171,7 +202,7 @@
           "status": 204
         },
         {
-          "t": 670,
+          "t": 652,
           "url": "https://analytics.tiktok.com/api/v2/pixel?sdkid=FIXTURETT&event=Pageview",
           "method": "GET",
           "resourceType": "image",
@@ -182,7 +213,7 @@
           "status": 204
         },
         {
-          "t": 670,
+          "t": 652,
           "url": "https://t.co/1/i/adsct?txn_id=fx1&p_id=Twitter&events=%5B%5B%22pageview%22%2C%7B%7D%5D%5D",
           "method": "GET",
           "resourceType": "image",
@@ -195,7 +226,7 @@
       ],
       "dataLayer": [
         {
-          "t": 15,
+          "t": 18,
           "source": "dataLayer",
           "command": "consent",
           "args": [
@@ -209,15 +240,15 @@
           ]
         },
         {
-          "t": 15,
+          "t": 18,
           "source": "dataLayer",
           "command": "js",
           "args": [
-            "2026-12-13T16:28:41.960Z"
+            "2026-12-13T16:56:23.478Z"
           ]
         },
         {
-          "t": 16,
+          "t": 18,
           "source": "dataLayer",
           "command": "config",
           "args": [
@@ -225,7 +256,177 @@
           ]
         },
         {
-          "t": 667,
+          "t": 650,
+          "source": "dataLayer",
+          "command": "consent",
+          "args": [
+            "update",
+            {
+              "ad_storage": "granted",
+              "analytics_storage": "granted",
+              "ad_user_data": "granted",
+              "ad_personalization": "granted"
+            }
+          ]
+        }
+      ],
+      "layoutShifts": [],
+      "zarazDefined": true,
+      "errors": [],
+      "truncated": false
+    },
+    "ecommerce": {
+      "label": "ecommerce",
+      "url": "https://fixture.test/checkout?test=purchase",
+      "finalUrl": "https://fixture.test/checkout?test=purchase",
+      "consentClickedAt": null,
+      "consentSelector": null,
+      "requests": [
+        {
+          "t": 5,
+          "url": "https://fixture.test/checkout?test=purchase",
+          "method": "GET",
+          "resourceType": "document",
+          "firstParty": true,
+          "stubbed": false,
+          "status": 200
+        },
+        {
+          "t": 18,
+          "url": "https://fixture.test/zr/i.js",
+          "method": "GET",
+          "resourceType": "script",
+          "firstParty": true,
+          "stubbed": false,
+          "initiator": "https://fixture.test/checkout?test=purchase",
+          "status": 200
+        },
+        {
+          "t": 18,
+          "url": "https://fixture.test/gtag-gw/gtag/js?id=G-FIXTURE01",
+          "method": "GET",
+          "resourceType": "script",
+          "firstParty": true,
+          "stubbed": false,
+          "initiator": "https://fixture.test/checkout?test=purchase",
+          "status": 200
+        },
+        {
+          "t": 18,
+          "url": "https://fixture.test/assets/shop-tags.js",
+          "method": "GET",
+          "resourceType": "script",
+          "firstParty": true,
+          "stubbed": false,
+          "initiator": "https://fixture.test/checkout?test=purchase",
+          "status": 200
+        },
+        {
+          "t": 27,
+          "url": "https://www.google-analytics.com/g/collect?v=2&tid=G-FIXTURE01&cid=1234567890.1700000000&_s=1&en=page_view&dl=https%3A%2F%2Ffixture.test%2Fcheckout%3Ftest%3Dpurchase&dt=Checkout%20%C2%B7%20Broken%20Shop&gcd=13t3t3t3t5l1&gcs=G111",
+          "method": "GET",
+          "resourceType": "image",
+          "firstParty": false,
+          "stubbed": true,
+          "vendor": "google",
+          "vendorKind": "collect",
+          "initiator": "https://fixture.test/checkout?test=purchase",
+          "status": 204
+        },
+        {
+          "t": 27,
+          "url": "https://www.facebook.com/tr?id=000000FIXTURE&ev=PageView&ud%5Bem%5D=%3Csha256%3E&ud%5Bph%5D=%3Csha256%3E",
+          "method": "GET",
+          "resourceType": "image",
+          "firstParty": false,
+          "stubbed": true,
+          "vendor": "meta",
+          "vendorKind": "collect",
+          "initiator": "https://fixture.test/checkout?test=purchase",
+          "status": 204
+        },
+        {
+          "t": 27,
+          "url": "https://analytics.tiktok.com/api/v2/pixel?sdkid=FIXTURETT&event=Pageview",
+          "method": "GET",
+          "resourceType": "image",
+          "firstParty": false,
+          "stubbed": true,
+          "vendor": "tiktok",
+          "vendorKind": "collect",
+          "initiator": "https://fixture.test/checkout?test=purchase",
+          "status": 204
+        },
+        {
+          "t": 27,
+          "url": "https://t.co/1/i/adsct?txn_id=fx1&p_id=Twitter&events=%5B%5B%22pageview%22%2C%7B%7D%5D%5D",
+          "method": "GET",
+          "resourceType": "image",
+          "firstParty": false,
+          "stubbed": true,
+          "vendor": "x",
+          "vendorKind": "collect",
+          "initiator": "https://fixture.test/checkout?test=purchase",
+          "status": 204
+        },
+        {
+          "t": 27,
+          "url": "https://www.google-analytics.com/g/collect?v=2&tid=G-FIXTURE01&cid=1234567890.1700000000&_s=2&en=add_to_cart&dl=https%3A%2F%2Ffixture.test%2Fcheckout%3Ftest%3Dpurchase&dt=Checkout%20%C2%B7%20Broken%20Shop&gcd=13t3t3t3t5l1&gcs=G111&cu=USD&epn.value=19.99&pr1=idSKU-1~nmFixture%20Tee~pr19.99~qt1",
+          "method": "GET",
+          "resourceType": "image",
+          "firstParty": false,
+          "stubbed": true,
+          "vendor": "google",
+          "vendorKind": "collect",
+          "initiator": "https://fixture.test/checkout?test=purchase",
+          "status": 204
+        },
+        {
+          "t": 27,
+          "url": "https://www.google-analytics.com/g/collect?v=2&tid=G-FIXTURE01&cid=1234567890.1700000000&_s=3&en=purchase&dl=https%3A%2F%2Ffixture.test%2Fcheckout%3Ftest%3Dpurchase&dt=Checkout%20%C2%B7%20Broken%20Shop&gcd=13t3t3t3t5l1&gcs=G111&cu=USD&epn.value=19.99&ep.transaction_id=T-FIXTURE-1&pr1=idSKU-1~nmFixture%20Tee~pr19.99~qt1",
+          "method": "GET",
+          "resourceType": "image",
+          "firstParty": false,
+          "stubbed": true,
+          "vendor": "google",
+          "vendorKind": "collect",
+          "initiator": "https://fixture.test/checkout?test=purchase",
+          "status": 204
+        }
+      ],
+      "dataLayer": [
+        {
+          "t": 24,
+          "source": "dataLayer",
+          "command": "consent",
+          "args": [
+            "default",
+            {
+              "ad_storage": "denied",
+              "analytics_storage": "denied",
+              "ad_user_data": "denied",
+              "ad_personalization": "denied"
+            }
+          ]
+        },
+        {
+          "t": 24,
+          "source": "dataLayer",
+          "command": "js",
+          "args": [
+            "2026-12-13T16:56:26.643Z"
+          ]
+        },
+        {
+          "t": 24,
+          "source": "dataLayer",
+          "command": "config",
+          "args": [
+            "G-FIXTURE01"
+          ]
+        },
+        {
+          "t": 24,
           "source": "dataLayer",
           "command": "consent",
           "args": [

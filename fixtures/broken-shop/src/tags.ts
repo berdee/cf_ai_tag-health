@@ -78,7 +78,7 @@ export const SHOP_TAGS_JS = String.raw`(function () {
     ga("page_view");
     if (F.duplicate_pageview) ga("page_view"); // CN-4
 
-    metaPageView();
+    // One PageView carrying advanced matching, as the Meta pixel sends it.
     beacon("https://www.facebook.com/tr?" + qs({
       id: META_ID, ev: "PageView",
       "ud[em]": F.unhashed_meta_email ? EMAIL : EMAIL_SHA256, // PL-2

@@ -4,7 +4,9 @@
 import assert from "node:assert/strict";
 import { auditFixture, fixtureAdmin, openFindings } from "../../scripts/lib.mjs";
 
-const IMPLEMENTED = ["CN-1", "CN-3"];
+import { ALL_CHECKS } from "./expected.mjs";
+
+const IMPLEMENTED = ALL_CHECKS;
 
 try {
   await fixtureAdmin("reset", { mode: "clean" });

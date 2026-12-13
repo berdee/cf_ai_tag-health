@@ -2,16 +2,49 @@
 
 A self-healing monitor for your measurement pipeline: it checks that Google tag gateway, Zaraz, consent and vendor payloads actually work, explains what broke, proposes a fix you approve, and re-checks that the fix worked.
 
-> Work in progress (milestone M1: audit engine with CN-1 and CN-3). See [SPEC.md](./SPEC.md).
+> Work in progress (milestone M2: all checks GW-1 … PF-1 plus LLM explanations). See [SPEC.md](./SPEC.md).
 
 ## How an audit works
 
-1. `audit <url>` in chat (handled deterministically, without the LLM), the **Audit** button (`startAudit` RPC), or `POST /agents/site-agent/<host>/api/audit` starts an `AuditWorkflow`.
-2. The workflow opens **one** Browser Run session with two isolated contexts: one never touches the consent banner, the other clicks "accept". Only third-party vendor hosts (Google, Meta, TikTok, X, …) are stubbed with `204`; first-party requests pass through untouched.
-3. Deterministic checks (`src/checks/`) turn the recorded evidence into findings. The LLM never decides pass/fail.
-4. Findings and the report are stored in the site's `SiteAgent` (SQLite) and survive reloads.
+The app root is a site-less chat. `audit <url>` there (or on any site page) opens that site's own `SiteAgent` and starts the audit.
 
-Checks implemented so far: **CN-1** (nothing fires before consent) and **CN-3** (Consent Mode `gcd` present after consent).
+1. `audit <url>` in chat (handled deterministically, without the LLM), the **Audit** button (`startAudit` RPC), or `POST /agents/site-agent/<host>/api/audit` starts an `AuditWorkflow`.
+2. **`render_sessions`** opens **one** Browser Run session with two isolated contexts. Context A never touches the consent banner, then probes the gateway script, `<gateway>/healthy` and the Zaraz loader. Context B clicks "accept", then opens the ecommerce test page (if configured). Only third-party vendor hosts (Google, Meta, TikTok, X, …) are stubbed with `204`; first-party requests pass through untouched. (SPEC steps 1–4 and 6 share this step because they share the session.)
+3. **`payload_checks`**: deterministic checks (`src/checks/`) turn the evidence into findings with expected vs actual and evidence.
+4. **`score_and_store`**: findings are opened/resolved in the site's SQLite. Pass/fail is final here.
+5. **`llm_report`**: Llama 3.3 writes *What broke / Why it matters / Fix* for each new or changed finding, grounded in a fixed per-check fix playbook (`src/checks/playbook.ts`). The text is stored only in `explanation_md`; output that contradicts the verdict is discarded and replaced by the playbook text.
+6. The report (table + explanations) is posted to the chat. Follow-up questions are answered with the stored findings in the system prompt; the chat's tools are read-only apart from starting a new audit, so the LLM cannot pass, dismiss or resolve a finding.
+
+## Checks
+
+| ID | Check | Fails when | Applies when |
+|---|---|---|---|
+| GW-1 | Tag gateway serves the Google tag | gateway script is not 200 + JavaScript (or body is HTML) | gateway path configured |
+| GW-2 | Gateway health | `<path>/healthy` redirects or is not 200 | gateway path configured |
+| GW-3 | No GTM injection with "Set up tag" off | a `gtm.js` loader is requested (evidence: injecting script) | gateway path configured, Set up tag = off |
+| ZR-1 | Zaraz loads | Zaraz path not 200 or `window.zaraz` undefined | Zaraz on, or auto + page loads it |
+| CN-1 | Nothing fires before consent | vendor data collection in the no-consent run (cookieless `gcs=G100` pings allowed) | always |
+| CN-2 | Consent default before config | `consent default` missing or after the first `config`/event in the dataLayer | Google tag present |
+| CN-3 | Consent Mode signal | Google measurement hits after consent without `gcd` | Google hits present |
+| CN-4 | No duplicate page_view | >1 page_view per tag after the consent click (GA4, Meta) | page_view hits present |
+| PL-1 | Current X pixel | legacy `t.co/i/adsct` | X pixel present |
+| PL-2 | Meta PII hashed | `em`/`ph` not sha256 (checked on value *shapes*) | advanced matching present |
+| PL-3 | GA4 items intact | `purchase`/`add_to_cart` without `prN` items | ecommerce events observed |
+| PF-1 | Banner layout shift | CLS (largest session window) > 0.1 in the no-consent run | always |
+
+A check that does not apply is reported as **skipped**, never as passed.
+
+### Site settings
+
+Each site has settings (Findings panel → *Site settings*, `configureSite` RPC, or `POST /agents/site-agent/<host>/api/config`):
+
+| Setting | Default | Fixture |
+|---|---|---|
+| `gatewayPath` | none (GW checks skipped) | `/gtag-gw` |
+| `gatewaySetUpTag` | unknown (GW-3 skipped) | `false` |
+| `zaraz` | `auto` | `on` |
+| `zarazPath` | `/cdn-cgi/zaraz/i.js` | `/zr/i.js` |
+| `ecommercePath` | none | `/checkout?test=purchase` |
 
 ## Run locally
 
@@ -24,14 +57,14 @@ npx wrangler login     # Workers AI runs remotely even in local dev
 # terminal 1: the deliberately broken fixture shop
 (cd fixtures/broken-shop && npx wrangler dev --config ./wrangler.jsonc --port 8788)
 # terminal 2: the agent (local Browser Run uses your local Chrome)
-npm run dev            # http://localhost:5173 opens the fixture site by default
+npm run dev            # http://localhost:5173 opens the home chat; "Try the demo shop" audits the fixture
 ```
 
 Tests:
 
 ```sh
 npm test               # unit tests: checks run on recorded evidence, no browser
-npm run test:e2e       # clean-mode e2e: all fixture bugs off ⇒ zero findings
+npm run test:e2e       # clean mode: every check runs, zero findings; broken mode: exactly one finding per bug, all explained
 npm run record:evidence  # re-record test/fixtures/evidence/{broken,clean}.json
 ```
 
@@ -59,7 +92,7 @@ npx wrangler secret put FIXTURE_ADMIN_TOKEN --config ./wrangler.jsonc
 cd ../..
 ```
 
-Then set `FIXTURE_ORIGIN` in `wrangler.jsonc` to the fixture's workers.dev URL and deploy the agent:
+Then set `FIXTURE_ORIGIN` in `wrangler.jsonc` to the fixture's workers.dev URL and deploy the agent (the fixture's URL decides which site gets the fixture's settings by default):
 
 ```sh
 npm run deploy         # vite build && wrangler deploy

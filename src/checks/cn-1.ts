@@ -34,7 +34,7 @@ export const cn1: Check = (evidence) => {
     severity: "high",
     title: `${vendor} collects data before consent`,
     expected: "No vendor data-collection requests before the visitor makes a consent choice",
-    actual: `${requests.length} ${vendor} request(s) fired with no consent action (first at +${requests[0].t} ms)`,
+    actual: `${requests.length} ${vendor} request(s) fired with no consent action`,
     evidence: {
       run: run.label,
       page: run.url,

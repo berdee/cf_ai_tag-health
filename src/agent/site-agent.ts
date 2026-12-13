@@ -13,15 +13,27 @@ import {
 } from "ai";
 import { z } from "zod";
 import type { CheckResult, Severity } from "../checks";
-import type { AuditEvidence, Json } from "../shared/evidence";
-import { siteKey } from "../shared/site";
+import { type AuditEvidence, DEFAULT_SITE_CONFIG, type Json, type SiteConfig } from "../shared/evidence";
+import { HOME_SITE, siteKey } from "../shared/site";
 import { type AuditRow, type AuditSummary, type AuditTrigger, type FindingRow, SiteDb } from "./db";
-import { SYSTEM_PROMPT } from "./prompts";
+import type { FindingToExplain } from "./explain";
+import { CHAT_MODEL } from "./model";
+import { HOME_PROMPT, SYSTEM_PROMPT, findingsContext } from "./prompts";
 import { auditReportMarkdown } from "./report";
+import { type ConfigureResult, mergeSiteConfig } from "../shared/site-config";
+import { stripInlineToolCallsTransform } from "../shared/tool-text";
 import { checkTarget } from "./target";
 
-// One constant so the model can be swapped if Llama tool calling misbehaves.
-export const CHAT_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+export { CHAT_MODEL };
+
+/** Matches fixtures/broken-shop (see its x-tag-gateway / x-zaraz-path meta tags). */
+const FIXTURE_SITE_CONFIG: SiteConfig = {
+  gatewayPath: "/gtag-gw",
+  gatewaySetUpTag: false,
+  zaraz: "on",
+  zarazPath: "/zr/i.js",
+  ecommercePath: "/checkout?test=purchase"
+};
 
 const AUDIT_COMMAND = /^\s*\/?audit\b\s*(\S+)?\s*$/i;
 const STALE_RUNNING_MS = 5 * 60_000;
@@ -37,6 +49,9 @@ export interface FindingView {
   evidence: { [key: string]: Json };
   firstSeen: number;
   lastSeen: number;
+  /** LLM-written (or template) explanation; never affects status. */
+  explanation: string | null;
+  explanationSource: "llm" | "template" | null;
 }
 
 export interface AuditView {
@@ -53,8 +68,10 @@ export interface AuditView {
 
 export interface SiteState {
   host: string;
+  isHome: boolean;
   siteUrl: string | null;
   isFixture: boolean;
+  config: SiteConfig;
   audit: AuditView | null;
   findings: FindingView[];
 }
@@ -72,9 +89,13 @@ function toFindingView(f: FindingRow): FindingView {
     actual: f.actual,
     evidence: JSON.parse(f.evidence_json),
     firstSeen: f.first_seen,
-    lastSeen: f.last_seen
+    lastSeen: f.last_seen,
+    explanation: f.explanation_md,
+    explanationSource: f.explanation_source
   };
 }
+
+const findingKey = (f: { id: string; subject: string }) => (f.subject ? `${f.id}:${f.subject}` : f.id);
 
 function textMessage(text: string): UIMessage {
   return { id: crypto.randomUUID(), role: "assistant", parts: [{ type: "text", text }] };
@@ -113,12 +134,18 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
     return siteKey(this.env.FIXTURE_ORIGIN ?? "");
   }
 
+  private get siteConfig(): SiteConfig {
+    return this.db.siteConfig(this.name) ?? (this.name === this.fixtureHost ? FIXTURE_SITE_CONFIG : DEFAULT_SITE_CONFIG);
+  }
+
   private refreshState() {
     const latest = this.db.latestAudit();
     this.setState({
       host: this.name,
+      isHome: this.name === HOME_SITE,
       siteUrl: this.db.siteUrl(this.name) ?? (this.name === this.fixtureHost ? this.env.FIXTURE_ORIGIN : null),
       isFixture: this.name === this.fixtureHost,
+      config: this.siteConfig,
       audit: latest
         ? {
             id: latest.id,
@@ -144,8 +171,21 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
     return this.requestAudit(url, "button");
   }
 
+  /** Which checks apply (gateway path, Zaraz path, ecommerce test page). */
+  @callable()
+  async configureSite(patch: Partial<SiteConfig>): Promise<ConfigureResult> {
+    if (this.name === HOME_SITE) return { ok: false, error: "Open a site first." };
+    const result = mergeSiteConfig(this.siteConfig, patch ?? {});
+    if (result.ok) {
+      this.db.setSiteConfig(this.name, result.config);
+      this.refreshState();
+    }
+    return result;
+  }
+
   async requestAudit(rawUrl: string | undefined, trigger: AuditTrigger): Promise<StartAuditResult> {
     const host = this.name;
+    if (host === HOME_SITE) return { ok: false, error: "No site selected. Type `audit https://your-site.com` to audit a site." };
     const isFixture = host === this.fixtureHost;
     const fallback = this.db.siteUrl(host) ?? (isFixture ? this.env.FIXTURE_ORIGIN : `https://${host}`);
     const raw = rawUrl?.trim() || fallback;
@@ -177,7 +217,11 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
     this.db.upsertSite(host, checked.url.toString());
     this.db.insertAudit({ id: auditId, host, target: checked.url.toString(), trigger });
     this.progress = { step: "queued", percent: 0 };
-    await this.runWorkflow("AUDIT_WORKFLOW", { auditId, target: checked.url.toString() }, { id: auditId });
+    await this.runWorkflow(
+      "AUDIT_WORKFLOW",
+      { auditId, target: checked.url.toString(), config: this.siteConfig },
+      { id: auditId }
+    );
     this.refreshState();
     return { ok: true, auditId, target: checked.url.toString() };
   }
@@ -185,6 +229,27 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
   /** Called by AuditWorkflow (score_and_store step). Idempotent. */
   async saveAudit(auditId: string, evidence: AuditEvidence, results: CheckResult[]) {
     this.db.completeAudit(auditId, this.name, evidence, results);
+    this.refreshState();
+  }
+
+  /** Called by AuditWorkflow (llm_report step): findings that still need an explanation. */
+  async findingsToExplain(): Promise<FindingToExplain[]> {
+    return this.db.findingsNeedingExplanation().map((f) => ({
+      key: findingKey(f),
+      id: f.id as FindingToExplain["id"],
+      subject: f.subject,
+      severity: f.severity,
+      title: f.title,
+      expected: f.expected,
+      actual: f.actual,
+      evidence_json: f.evidence_json
+    }));
+  }
+
+  /** Stores explanation text only; findings' pass/fail state is untouched. */
+  async saveExplanations(items: { key: { id: string; subject: string }; text: string; source: "llm" | "template" }[]) {
+    for (const item of items) this.db.saveExplanation(this.name, item.key, item.text, item.source);
+    this.refreshState();
   }
 
   async onWorkflowProgress(_name: string, _id: string, progress: unknown) {
@@ -233,15 +298,17 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
     }
 
     const ai = createAI({ binding: this.env.AI });
+    const isHome = this.name === HOME_SITE;
+    const findings = this.db.openFindings().map(toFindingView);
     const result = streamText({
       model: ai(CHAT_MODEL),
-      system: SYSTEM_PROMPT(this.name),
+      system: isHome ? HOME_PROMPT : SYSTEM_PROMPT(this.name, findingsContext(this.state.audit, findings)),
       // Llama 3.3 has a 24k-token window: keep old tool payloads out of context.
       messages: pruneMessages({
         messages: await convertToModelMessages(this.messages),
         toolCalls: "before-last-2-messages"
       }),
-      tools: {
+      tools: isHome ? {} : {
         audit_site: tool({
           description: `Start an audit of ${this.name}. Results arrive in the chat after ~30 seconds.`,
           inputSchema: z.object({ url: z.string().optional().describe("Page URL on this site; omit for the home page") }),
@@ -252,15 +319,39 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
           inputSchema: z.object({}),
           execute: async () =>
             this.db.openFindings().map((f) => ({
-              id: f.subject ? `${f.id}:${f.subject}` : f.id,
+              id: findingKey(f),
               severity: f.severity,
               title: f.title,
               expected: f.expected,
               actual: f.actual
             }))
+        }),
+        explain_finding: tool({
+          description: "Full evidence and stored explanation of one open finding.",
+          inputSchema: z.object({ finding_id: z.string().describe('Finding id, e.g. "CN-1:meta" or "GW-2"') }),
+          execute: async ({ finding_id }) => {
+            const wanted = finding_id.trim().toUpperCase();
+            const f = this.db
+              .openFindings()
+              .find((x) => findingKey(x).toUpperCase() === wanted || x.id === wanted);
+            if (!f) return { error: `No open finding ${finding_id}. Open: ${this.db.openFindings().map(findingKey).join(", ") || "none"}` };
+            return {
+              id: findingKey(f),
+              severity: f.severity,
+              title: f.title,
+              expected: f.expected,
+              actual: f.actual,
+              evidence: JSON.stringify(JSON.parse(f.evidence_json)).slice(0, 3000),
+              explanation: f.explanation_md
+            };
+          }
         })
       },
-      stopWhen: stepCountIs(5),
+      stopWhen: stepCountIs(4),
+      // Llama 3.3 tends to keep calling tools; the findings are already in the
+      // prompt, so after two tool steps it must answer in text.
+      prepareStep: ({ stepNumber }) => (stepNumber >= 2 ? { toolChoice: "none" as const } : {}),
+      experimental_transform: stripInlineToolCallsTransform(),
       abortSignal: options?.abortSignal
     });
 
@@ -276,6 +367,10 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
       const body = (await request.json().catch(() => ({}))) as { url?: string };
       const result = await this.requestAudit(body.url, "api");
       return Response.json(result, { status: result.ok ? 202 : 409 });
+    }
+    if (path === "config" && request.method === "POST") {
+      const result = await this.configureSite((await request.json().catch(() => ({}))) as Partial<SiteConfig>);
+      return Response.json(result, { status: result.ok ? 200 : 400 });
     }
     if (path === "findings" && request.method === "GET") {
       return Response.json({ host: this.name, findings: this.db.openFindings().map(toFindingView) });

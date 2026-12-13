@@ -1,5 +1,5 @@
 import type { CheckResult, Finding, Severity } from "../checks";
-import type { AuditEvidence } from "../shared/evidence";
+import { type AuditEvidence, DEFAULT_SITE_CONFIG, type SiteConfig } from "../shared/evidence";
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS sites (
@@ -29,8 +29,13 @@ const SCHEMA = [
     kind TEXT NOT NULL, patch_json TEXT NOT NULL, rationale_md TEXT,
     status TEXT NOT NULL CHECK (status IN ('proposed','approved','applied','verified','failed','rejected')),
     proposed_at INTEGER NOT NULL, approved_at INTEGER, applied_at INTEGER,
-    verified_at INTEGER, verify_audit_id TEXT)`
+    verified_at INTEGER, verify_audit_id TEXT)`,
+  `CREATE TABLE IF NOT EXISTS site_config (
+    host TEXT PRIMARY KEY, config_json TEXT NOT NULL, updated_at INTEGER NOT NULL)`
 ];
+
+/** Columns added after a table first shipped (ALTER fails harmlessly once applied). */
+const ADDED_COLUMNS = ["ALTER TABLE findings ADD COLUMN explanation_source TEXT"];
 
 export type AuditTrigger = "chat" | "button" | "api" | "mcp" | "scout" | "verify";
 
@@ -58,6 +63,8 @@ export type FindingRow = {
   first_seen: number;
   last_seen: number;
   last_audit_id: string;
+  explanation_md: string | null;
+  explanation_source: "llm" | "template" | null;
 };
 
 export interface AuditSummary {
@@ -78,6 +85,45 @@ export class SiteDb {
 
   migrate() {
     for (const stmt of SCHEMA) this.sql.exec(stmt);
+    for (const stmt of ADDED_COLUMNS) {
+      try {
+        this.sql.exec(stmt);
+      } catch {
+        // column already exists
+      }
+    }
+  }
+
+  siteConfig(host: string): SiteConfig | null {
+    const row = this.sql.exec<{ config_json: string }>("SELECT config_json FROM site_config WHERE host = ?", host).toArray()[0];
+    return row ? { ...DEFAULT_SITE_CONFIG, ...JSON.parse(row.config_json) } : null;
+  }
+
+  setSiteConfig(host: string, config: SiteConfig) {
+    this.sql.exec(
+      `INSERT INTO site_config (host, config_json, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(host) DO UPDATE SET config_json = excluded.config_json, updated_at = excluded.updated_at`,
+      host,
+      JSON.stringify(config),
+      Date.now()
+    );
+  }
+
+  /** Open findings without an explanation yet (new, re-opened, or changed). */
+  findingsNeedingExplanation(): FindingRow[] {
+    return this.openFindings().filter((f) => !f.explanation_md);
+  }
+
+  /** Only touches the explanation columns: pass/fail state is never written here. */
+  saveExplanation(host: string, key: { id: string; subject: string }, text: string, source: "llm" | "template") {
+    this.sql.exec(
+      "UPDATE findings SET explanation_md = ?, explanation_source = ? WHERE host = ? AND id = ? AND subject = ? AND status = 'open'",
+      text,
+      source,
+      host,
+      key.id,
+      key.subject
+    );
   }
 
   upsertSite(host: string, url: string) {
@@ -170,9 +216,9 @@ export class SiteDb {
         this.sql.exec(
           `UPDATE findings SET severity = ?, title = ?, expected = ?, actual = ?, evidence_json = ?, status = 'open',
              last_seen = ?, last_audit_id = ?, resolved_audit_id = NULL,
-             explanation_md = CASE WHEN status = 'resolved' THEN NULL ELSE explanation_md END
+             explanation_md = CASE WHEN status = 'resolved' OR actual <> ? THEN NULL ELSE explanation_md END
            WHERE host = ? AND id = ? AND subject = ?`,
-          f.severity, f.title, f.expected, f.actual, evidenceJson, now, id, host, f.id, f.subject
+          f.severity, f.title, f.expected, f.actual, evidenceJson, now, id, f.actual, host, f.id, f.subject
         );
       } else {
         this.sql.exec(
@@ -241,7 +287,8 @@ export class SiteDb {
   openFindings(): FindingRow[] {
     const rows = this.sql
       .exec<FindingRow>(
-        `SELECT id, subject, severity, title, expected, actual, evidence_json, status, first_seen, last_seen, last_audit_id
+        `SELECT id, subject, severity, title, expected, actual, evidence_json, status, first_seen, last_seen, last_audit_id,
+           explanation_md, explanation_source
          FROM findings WHERE status = 'open'`
       )
       .toArray();

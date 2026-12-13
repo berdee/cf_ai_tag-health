@@ -27,7 +27,9 @@ function hasGcd(r: RecordedRequest): boolean {
  */
 export const cn3: Check = (evidence) => {
   const run = evidence.runs.consented;
-  const google = run.requests.filter(
+  // The ecommerce page is visited with consent granted too.
+  const requests = [...run.requests, ...(evidence.runs.ecommerce?.requests ?? [])];
+  const google = requests.filter(
     (r) => r.vendor === "google" && r.vendorKind === "collect" && GOOGLE_MEASUREMENT.some((re) => re.test(r.url))
   );
   if (google.length === 0) {

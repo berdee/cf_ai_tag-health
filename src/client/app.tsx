@@ -3,7 +3,8 @@ import { useAgent } from "agents/react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Streamdown } from "streamdown";
 import type { FindingView, SiteAgent, SiteState } from "../agent/site-agent";
-import { siteKey } from "../shared/site";
+import type { SiteConfig } from "../shared/evidence";
+import { HOME_SITE, siteKey } from "../shared/site";
 
 const AUDIT_COMMAND = /^\s*\/?audit\s+(\S+)/i;
 
@@ -20,27 +21,24 @@ function readSiteFromUrl(): string | null {
 }
 
 export default function App() {
-  const [site, setSite] = useState<string | null>(readSiteFromUrl);
-  const [draftSite, setDraftSite] = useState(site ?? "");
+  // The app root is a site-less home chat; "?site=<host>" opens that site's agent.
+  const [site, setSite] = useState<string>(() => readSiteFromUrl() ?? HOME_SITE);
+  const [draftSite, setDraftSite] = useState(site === HOME_SITE ? "" : site);
   // A chat message typed on another site's page ("audit <other-url>") that
   // should be sent once the target site's agent is connected.
   const [pending, setPending] = useState<string | null>(null);
+  const [fixture, setFixture] = useState<{ fixtureOrigin: string; fixtureHost: string } | null>(null);
 
   useEffect(() => {
-    if (site) return;
     fetch("/api/config")
-      .then((r) => r.json() as Promise<{ fixtureHost: string | null }>)
-      .then((cfg) => {
-        const fallback = cfg.fixtureHost ?? "demo";
-        setSite(fallback);
-        setDraftSite(fallback);
-      })
-      .catch(() => setSite("demo"));
-  }, [site]);
+      .then((r) => r.json() as Promise<{ fixtureOrigin: string; fixtureHost: string | null }>)
+      .then((cfg) => cfg.fixtureHost && setFixture({ fixtureOrigin: cfg.fixtureOrigin, fixtureHost: cfg.fixtureHost }))
+      .catch(() => {});
+  }, []);
 
   function openSite(key: string, message?: string) {
-    history.replaceState(null, "", `?site=${encodeURIComponent(key)}`);
-    setDraftSite(key);
+    history.replaceState(null, "", key === HOME_SITE ? location.pathname : `?site=${encodeURIComponent(key)}`);
+    setDraftSite(key === HOME_SITE ? "" : key);
     setPending(message ?? null);
     setSite(key);
   }
@@ -55,7 +53,11 @@ export default function App() {
     <div className="mx-auto flex h-full max-w-6xl flex-col px-4">
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-200 py-4 dark:border-stone-800">
         <div>
-          <h1 className="text-lg font-semibold">Tag Health Agent</h1>
+          <h1 className="text-lg font-semibold">
+            <button onClick={() => openSite(HOME_SITE)} className="hover:text-orange-700">
+              Tag Health Agent
+            </button>
+          </h1>
           <p className="text-xs text-stone-500">
             Is your measurement actually working? Checks are deterministic; the AI only explains.
           </p>
@@ -72,26 +74,27 @@ export default function App() {
         </form>
       </header>
       {/* Remount per site so each SiteAgent instance gets its own connection. */}
-      {site && (
-        <Workspace
-          key={site}
-          site={site}
-          pending={pending}
-          onPendingSent={() => setPending(null)}
-          onOtherSite={openSite}
-        />
-      )}
+      <Workspace
+        key={site}
+        site={site}
+        fixture={fixture}
+        pending={pending}
+        onPendingSent={() => setPending(null)}
+        onOtherSite={openSite}
+      />
     </div>
   );
 }
 
 function Workspace({
   site,
+  fixture,
   pending,
   onPendingSent,
   onOtherSite
 }: {
   site: string;
+  fixture: { fixtureOrigin: string; fixtureHost: string } | null;
   pending: string | null;
   onPendingSent: () => void;
   onOtherSite: (site: string, message: string) => void;
@@ -123,6 +126,29 @@ function Workspace({
 
   const running = state?.audit?.status === "running";
 
+  if (site === HOME_SITE) {
+    return (
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
+        <Chat site={site} chat={chat} onOtherSite={onOtherSite} />
+        <aside className="space-y-3 py-4 text-sm lg:border-l lg:border-stone-200 lg:pl-4 dark:lg:border-stone-800">
+          <h2 className="font-semibold">Audit a site</h2>
+          <p className="text-stone-600 dark:text-stone-400">
+            Type <code>audit https://your-shop.com</code> in the chat, or open a site above. Each site gets its own agent
+            with its own history and findings.
+          </p>
+          {fixture && (
+            <button
+              onClick={() => onOtherSite(fixture.fixtureHost, `audit ${fixture.fixtureOrigin}/`)}
+              className="w-full rounded-md bg-orange-600 px-3 py-2 font-medium text-white hover:bg-orange-700"
+            >
+              Try the demo shop (deliberately broken)
+            </button>
+          )}
+        </aside>
+      </div>
+    );
+  }
+
   return (
     <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
       <Chat site={site} chat={chat} onOtherSite={onOtherSite} />
@@ -142,6 +168,7 @@ function Workspace({
         </div>
         {auditError && <p className="rounded-md bg-red-50 p-2 text-xs text-red-800 dark:bg-red-950/40 dark:text-red-200">{auditError}</p>}
         <AuditStatus state={state} />
+        {state && <SiteSettings config={state.config} onSave={(patch) => agent.call("configureSite", [patch])} />}
         {state?.findings.map((f) => <FindingCard key={f.key} finding={f} />)}
         {state?.audit?.status === "complete" && state.findings.length === 0 && (
           <p className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
@@ -182,6 +209,69 @@ function AuditStatus({ state }: { state: SiteState | undefined }) {
   );
 }
 
+function SiteSettings({
+  config,
+  onSave
+}: {
+  config: SiteConfig;
+  onSave: (patch: Partial<SiteConfig>) => Promise<{ ok: boolean; error?: string }>;
+}) {
+  const [draft, setDraft] = useState(config);
+  const [msg, setMsg] = useState<string | null>(null);
+  useEffect(() => setDraft(config), [config]);
+  const input = "w-full rounded border border-stone-300 bg-white px-2 py-1 dark:border-stone-700 dark:bg-stone-900";
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    const result = await onSave(draft);
+    setMsg(result.ok ? "Saved. Applies to the next audit." : (result.error ?? "Invalid settings"));
+  }
+
+  return (
+    <details className="rounded-lg border border-stone-200 p-3 text-xs dark:border-stone-800">
+      <summary className="cursor-pointer font-semibold">Site settings (which checks apply)</summary>
+      <form onSubmit={save} className="mt-2 space-y-2">
+        <label className="block">
+          Tag gateway path (GW-1…3; empty = no gateway)
+          <input className={input} value={draft.gatewayPath ?? ""} placeholder="/metrics"
+            onChange={(e) => setDraft({ ...draft, gatewayPath: e.target.value || null })} />
+        </label>
+        <label className="block">
+          Gateway &ldquo;Set up tag&rdquo; (GW-3)
+          <select className={input} value={String(draft.gatewaySetUpTag)}
+            onChange={(e) => setDraft({ ...draft, gatewaySetUpTag: e.target.value === "null" ? null : e.target.value === "true" })}>
+            <option value="null">unknown (skip GW-3)</option>
+            <option value="false">off</option>
+            <option value="true">on</option>
+          </select>
+        </label>
+        <label className="block">
+          Zaraz (ZR-1)
+          <select className={input} value={draft.zaraz}
+            onChange={(e) => setDraft({ ...draft, zaraz: e.target.value as SiteConfig["zaraz"] })}>
+            <option value="auto">auto-detect</option>
+            <option value="on">on</option>
+            <option value="off">off</option>
+          </select>
+        </label>
+        <label className="block">
+          Zaraz script path
+          <input className={input} value={draft.zarazPath} onChange={(e) => setDraft({ ...draft, zarazPath: e.target.value })} />
+        </label>
+        <label className="block">
+          Ecommerce test page (PL-3; fires purchase after consent)
+          <input className={input} value={draft.ecommercePath ?? ""} placeholder="/checkout?test=purchase"
+            onChange={(e) => setDraft({ ...draft, ecommercePath: e.target.value || null })} />
+        </label>
+        <div className="flex items-center gap-2">
+          <button className="rounded bg-stone-800 px-3 py-1 text-white dark:bg-stone-200 dark:text-stone-900">Save</button>
+          {msg && <span className="text-stone-500">{msg}</span>}
+        </div>
+      </form>
+    </details>
+  );
+}
+
 function FindingCard({ finding: f }: { finding: FindingView }) {
   return (
     <details className="rounded-lg border border-stone-200 p-3 text-sm dark:border-stone-800">
@@ -199,6 +289,15 @@ function FindingCard({ finding: f }: { finding: FindingView }) {
           </div>
         </div>
       </summary>
+      {f.explanation && (
+        <div className="mt-2 space-y-1 text-xs">
+          <Streamdown>{f.explanation}</Streamdown>
+          <p className="text-[10px] text-stone-400">
+            {f.explanationSource === "llm" ? "Explained by Llama 3.3" : "Standard guidance (LLM unavailable)"} · status
+            from deterministic check
+          </p>
+        </div>
+      )}
       <dl className="mt-2 space-y-1 text-xs">
         <dt className="font-semibold">Expected</dt>
         <dd>{f.expected}</dd>
@@ -253,8 +352,17 @@ function Chat({
       <main className="flex-1 space-y-4 overflow-y-auto py-4">
         {messages.length === 0 && (
           <div className="rounded-lg border border-dashed border-stone-300 p-6 text-sm text-stone-500 dark:border-stone-700">
-            Connected to <code className="font-mono">{site}</code>. Type <code>audit {site}</code> or press Audit,
-            then ask about the findings.
+            {site === HOME_SITE ? (
+              <>
+                Is your measurement actually working? Type <code>audit https://your-site.com</code> to check tag
+                gateway, Zaraz, consent and vendor payloads, or ask what Tag Health checks.
+              </>
+            ) : (
+              <>
+                Connected to <code className="font-mono">{site}</code>. Type <code>audit {site}</code> or press Audit,
+                then ask about the findings.
+              </>
+            )}
           </div>
         )}
         {messages.map((msg) => (
@@ -325,7 +433,7 @@ function Chat({
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder={`audit ${site} — or ask about the findings`}
+          placeholder={site === HOME_SITE ? "audit https://your-site.com — or ask a question" : `audit ${site} — or ask about the findings`}
           className="flex-1 rounded-md border border-stone-300 bg-white px-3 py-2 text-sm dark:border-stone-700 dark:bg-stone-900"
         />
         {busy ? (

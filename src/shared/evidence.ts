@@ -6,7 +6,7 @@
  * PII never lands here: query/body values for known PII keys are replaced by
  * a shape descriptor (see redact.ts) before storage.
  */
-export const EVIDENCE_VERSION = 1;
+export const EVIDENCE_VERSION = 2;
 
 /** JSON-safe value (Workflow step results must be serializable). */
 export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
@@ -25,6 +25,8 @@ export interface RecordedRequest {
   firstParty: boolean;
   /** True when the auditor answered 204 instead of letting it through. */
   stubbed: boolean;
+  /** Script (or document) that started the request, when the browser knows. */
+  initiator?: string;
   status?: number;
   postData?: string;
 }
@@ -45,7 +47,7 @@ export interface LayoutShift {
 }
 
 export interface RunEvidence {
-  label: "no_consent" | "consented";
+  label: "no_consent" | "consented" | "ecommerce";
   url: string;
   finalUrl: string;
   /** Worker clock ms (since navigation) at which the consent button was clicked. */
@@ -59,13 +61,52 @@ export interface RunEvidence {
   truncated: boolean;
 }
 
+/** A direct GET of a first-party URL (gateway script, health endpoint, Zaraz loader). */
+export interface Probe {
+  name: "gateway_script" | "gateway_health" | "zaraz_script";
+  url: string;
+  status: number | null;
+  contentType: string | null;
+  /** First bytes of the body, for "is this JavaScript or an HTML error page?". */
+  firstBytes: string | null;
+  /** Every hop before the final response. */
+  redirects: { url: string; status: number }[];
+  timingMs: number;
+  error?: string;
+}
+
+/** Per-site settings that decide which checks apply. */
+export interface SiteConfig {
+  /** Google tag gateway measurement path (e.g. "/metrics"); null = no gateway, GW checks skipped. */
+  gatewayPath: string | null;
+  /** Gateway "Set up tag" setting; null = unknown, GW-3 skipped. */
+  gatewaySetUpTag: boolean | null;
+  /** "auto" runs ZR-1 only when the page loads Zaraz. */
+  zaraz: "auto" | "on" | "off";
+  zarazPath: string;
+  /** Page that fires test ecommerce events after consent (PL-3); null = only what the audited page sends. */
+  ecommercePath: string | null;
+}
+
+export const DEFAULT_SITE_CONFIG: SiteConfig = {
+  gatewayPath: null,
+  gatewaySetUpTag: null,
+  zaraz: "auto",
+  zarazPath: "/cdn-cgi/zaraz/i.js",
+  ecommercePath: null
+};
+
 export interface AuditEvidence {
   version: typeof EVIDENCE_VERSION;
   target: string;
   host: string;
   collectedAt: number;
+  config: SiteConfig;
+  probes: Probe[];
   runs: {
     noConsent: RunEvidence;
     consented: RunEvidence;
+    /** Consented context, then the ecommerce test page (only when configured). */
+    ecommerce: RunEvidence | null;
   };
 }
