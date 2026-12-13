@@ -1,0 +1,2 @@
+# Copy to .dev.vars for local development. Never commit .dev.vars.
+# (M0 needs no secrets: Workers AI uses the binding.)
