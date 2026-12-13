@@ -64,3 +64,7 @@ export function chatUnavailableText(error: string): string {
     "The findings, their explanations and the fix order are still in the Findings panel; `fix <id>` and Audit still work."
   ].join(" ");
 }
+
+/** AI chat paused for today: free allocation, neuron budget or CHAT_DAILY_ANSWERS used up. */
+export const CHAT_PAUSED_TEXT =
+  "**AI answers are paused until 00:00 UTC** (free tier). Suggested questions still answer from saved answers, and the findings, their explanations, the fix order, `fix <id>` and Audit still work.";

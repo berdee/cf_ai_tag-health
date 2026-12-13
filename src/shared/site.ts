@@ -27,3 +27,17 @@ export function isHomeName(name: string): boolean {
 export function newHomeName(): string {
   return `${HOME_PREFIX}${crypto.randomUUID().replaceAll("-", "")}`;
 }
+
+/**
+ * The demo shop's chat runs in a per-browser thread agent ("demo-<random id>")
+ * that reads the demo shop's findings, so visitors never share a chat.
+ */
+export const DEMO_THREAD_PREFIX = "demo-";
+
+export function isDemoThreadName(name: string): boolean {
+  return /^demo-[a-z0-9]{16,64}$/.test(name);
+}
+
+export function demoThreadFor(homeName: string): string {
+  return `${DEMO_THREAD_PREFIX}${homeName.slice(HOME_PREFIX.length)}`;
+}

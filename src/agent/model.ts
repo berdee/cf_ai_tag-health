@@ -8,14 +8,23 @@ export type AiEnv = Pick<Env, "AI" | "MODEL" | "AI_GATEWAY" | "AUDIT_QUOTA" | "A
 
 type Usage = { inputTokens: { total: number | undefined }; outputTokens: { total: number | undefined } };
 
-function log(model: string, step: AiStep, started: number, ok: boolean, extra: { error?: unknown; neurons?: number } = {}) {
+/** Workers AI's own refusal once the account's daily neuron allocation is used up. */
+const ALLOCATION_ERROR = /daily free allocation|used up your|neurons/i;
+
+function log(
+  model: string,
+  step: AiStep,
+  started: number,
+  ok: boolean,
+  extra: { error?: unknown; neurons?: number; usage?: "reported" | "estimated" } = {}
+) {
   const line = {
     event: "workers_ai_call",
     model,
     step,
     latencyMs: Date.now() - started,
     ok,
-    ...(extra.neurons !== undefined && { neurons: Math.round(extra.neurons) }),
+    ...(extra.neurons !== undefined && { neurons: Math.round(extra.neurons), usage: extra.usage }),
     ...(extra.error ? { error: String(extra.error) } : {})
   };
   (ok ? console.log : console.warn)(JSON.stringify(line));
@@ -36,7 +45,7 @@ export function aiModel(env: AiEnv, step: AiStep): LanguageModel {
     ...(env.AI_GATEWAY && { gateway: { id: env.AI_GATEWAY, metadata: { step } } })
   });
   const quota = env.AUDIT_QUOTA.getByName("global");
-  const budget = Number(env.AI_DAILY_NEURON_BUDGET ?? "50000");
+  const budget = Number(env.AI_DAILY_NEURON_BUDGET ?? "9000");
 
   async function checkBudget(started: number) {
     const decision = await quota.aiBudget(budget);
@@ -47,12 +56,22 @@ export function aiModel(env: AiEnv, step: AiStep): LanguageModel {
   }
 
   /** Neurons from reported usage, or from character counts when the provider reports none. */
-  async function record(usage: Usage | undefined, promptText: string, outputText: string): Promise<number> {
+  async function record(
+    usage: Usage | undefined,
+    promptText: string,
+    outputText: string
+  ): Promise<{ neurons: number; usage: "reported" | "estimated" }> {
+    const reported = usage?.inputTokens.total !== undefined && usage?.outputTokens.total !== undefined;
     const input = usage?.inputTokens.total ?? estimateTokens(promptText);
     const output = usage?.outputTokens.total ?? estimateTokens(outputText);
     const neurons = neuronsFor(model, input, output);
     await quota.recordNeurons(neurons).catch((err) => console.warn(JSON.stringify({ event: "ai_budget_record", ok: false, error: String(err) })));
-    return neurons;
+    return { neurons, usage: reported ? "reported" : "estimated" };
+  }
+
+  /** A quota refusal from Workers AI pauses AI for the rest of the UTC day (no more doomed calls). */
+  async function noteError(err: unknown) {
+    if (ALLOCATION_ERROR.test(String(err))) await quota.markExhausted().catch(() => {});
   }
 
   return wrapLanguageModel({
@@ -65,11 +84,11 @@ export function aiModel(env: AiEnv, step: AiStep): LanguageModel {
         try {
           const result = await doGenerate();
           const text = result.content.map((c) => (c.type === "text" ? c.text : "")).join("");
-          const neurons = await record(result.usage, JSON.stringify(params.prompt), text);
-          log(model, step, started, true, { neurons });
+          log(model, step, started, true, await record(result.usage, JSON.stringify(params.prompt), text));
           return result;
         } catch (err) {
           log(model, step, started, false, { error: err });
+          await noteError(err);
           throw err;
         }
       },
@@ -81,6 +100,7 @@ export function aiModel(env: AiEnv, step: AiStep): LanguageModel {
           result = await doStream();
         } catch (err) {
           log(model, step, started, false, { error: err });
+          await noteError(err);
           throw err;
         }
         let failed: unknown = null;
@@ -95,8 +115,13 @@ export function aiModel(env: AiEnv, step: AiStep): LanguageModel {
               controller.enqueue(chunk);
             },
             async flush() {
-              const neurons = await record(usage, JSON.stringify(params.prompt), output);
-              log(model, step, started, failed === null, { neurons, ...(failed !== null && { error: failed }) });
+              if (failed !== null) {
+                // A failed call is not billed: nothing is recorded.
+                log(model, step, started, false, { error: failed });
+                await noteError(failed);
+                return;
+              }
+              log(model, step, started, true, await record(usage, JSON.stringify(params.prompt), output));
             }
           })
         );

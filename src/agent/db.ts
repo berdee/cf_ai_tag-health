@@ -2,6 +2,7 @@ import type { CheckResult, Finding, Severity } from "../checks";
 import type { FixProposal } from "../checks/fixes";
 import type { FixRecord, FixStatus } from "../shared/approval";
 import type { AuditSnapshot } from "../shared/audit-diff";
+import { findingSignature } from "../shared/chat-cache";
 import { type AuditEvidence, DEFAULT_SITE_CONFIG, type SiteConfig } from "../shared/evidence";
 
 const SCHEMA = [
@@ -34,11 +35,24 @@ const SCHEMA = [
     proposed_at INTEGER NOT NULL, approved_at INTEGER, applied_at INTEGER,
     verified_at INTEGER, verify_audit_id TEXT)`,
   `CREATE TABLE IF NOT EXISTS site_config (
-    host TEXT PRIMARY KEY, config_json TEXT NOT NULL, updated_at INTEGER NOT NULL)`
+    host TEXT PRIMARY KEY, config_json TEXT NOT NULL, updated_at INTEGER NOT NULL)`,
+  // Saved chat answers: same question about the same open findings → no model call.
+  `CREATE TABLE IF NOT EXISTS chat_answers (
+    fingerprint TEXT NOT NULL, question_key TEXT NOT NULL, answer TEXT NOT NULL, created_at INTEGER NOT NULL,
+    PRIMARY KEY (fingerprint, question_key))`
 ];
 
 /** Columns added after a table first shipped: [table, column, type]. */
-const ADDED_COLUMNS: [string, string, string][] = [["findings", "explanation_source", "TEXT"]];
+const ADDED_COLUMNS: [string, string, string][] = [
+  ["findings", "explanation_source", "TEXT"],
+  // findingSignature() of the text an explanation was written for.
+  ["findings", "explained_sig", "TEXT"],
+  // Demo chat thread that applied a fix, told the verification result.
+  ["fixes", "notify_agent", "TEXT"]
+];
+
+/** Saved answers kept per site (oldest dropped first). */
+const KEEP_CHAT_ANSWERS = 200;
 
 /** Raw evidence (all captured requests) is kept for the latest audits only; findings and observations stay. */
 const KEEP_EVIDENCE_AUDITS = 20;
@@ -119,13 +133,46 @@ export class SiteDb {
 
   /** Only touches the explanation columns: pass/fail state is never written here. */
   saveExplanation(host: string, key: { id: string; subject: string }, text: string, source: "llm" | "template") {
+    const row = this.sql
+      .exec<{ id: string; subject: string; severity: string; title: string; expected: string; actual: string }>(
+        "SELECT id, subject, severity, title, expected, actual FROM findings WHERE host = ? AND id = ? AND subject = ? AND status = 'open'",
+        host,
+        key.id,
+        key.subject
+      )
+      .toArray()[0];
+    if (!row) return;
     this.sql.exec(
-      "UPDATE findings SET explanation_md = ?, explanation_source = ? WHERE host = ? AND id = ? AND subject = ? AND status = 'open'",
+      "UPDATE findings SET explanation_md = ?, explanation_source = ?, explained_sig = ? WHERE host = ? AND id = ? AND subject = ?",
       text,
       source,
+      findingSignature(row),
       host,
       key.id,
       key.subject
+    );
+  }
+
+  cachedAnswer(fingerprint: string, questionKey: string): string | null {
+    return (
+      this.sql
+        .exec<{ answer: string }>("SELECT answer FROM chat_answers WHERE fingerprint = ? AND question_key = ?", fingerprint, questionKey)
+        .toArray()[0]?.answer ?? null
+    );
+  }
+
+  saveAnswer(fingerprint: string, questionKey: string, answer: string) {
+    this.sql.exec(
+      `INSERT INTO chat_answers (fingerprint, question_key, answer, created_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(fingerprint, question_key) DO UPDATE SET answer = excluded.answer, created_at = excluded.created_at`,
+      fingerprint,
+      questionKey,
+      answer,
+      Date.now()
+    );
+    this.sql.exec(
+      "DELETE FROM chat_answers WHERE rowid NOT IN (SELECT rowid FROM chat_answers ORDER BY created_at DESC LIMIT ?)",
+      KEEP_CHAT_ANSWERS
     );
   }
 
@@ -219,9 +266,12 @@ export class SiteDb {
         this.sql.exec(
           `UPDATE findings SET severity = ?, title = ?, expected = ?, actual = ?, evidence_json = ?, status = 'open',
              last_seen = ?, last_audit_id = ?, resolved_audit_id = NULL,
-             explanation_md = CASE WHEN status = 'resolved' OR actual <> ? THEN NULL ELSE explanation_md END
+             explanation_md = CASE WHEN explanation_source = 'llm' AND explained_sig = ? THEN explanation_md ELSE NULL END,
+             explanation_source = CASE WHEN explanation_source = 'llm' AND explained_sig = ? THEN explanation_source ELSE NULL END
            WHERE host = ? AND id = ? AND subject = ?`,
-          f.severity, f.title, f.expected, f.actual, evidenceJson, now, id, f.actual, host, f.id, f.subject
+          // An AI explanation is reused (also across resolve → re-open, e.g. the demo's daily reset)
+          // while the finding's text is unchanged apart from numbers; fix-guide text is retried.
+          f.severity, f.title, f.expected, f.actual, evidenceJson, now, id, findingSignature(f), findingSignature(f), host, f.id, f.subject
         );
       } else {
         this.sql.exec(
@@ -375,6 +425,14 @@ export class SiteDb {
       proposal,
       verifyAuditId: row.verify_audit_id
     };
+  }
+
+  setFixNotify(id: string, agentName: string) {
+    this.sql.exec("UPDATE fixes SET notify_agent = ? WHERE id = ?", agentName, id);
+  }
+
+  fixNotify(id: string): string | null {
+    return this.sql.exec<{ notify_agent: string | null }>("SELECT notify_agent FROM fixes WHERE id = ?", id).toArray()[0]?.notify_agent ?? null;
   }
 
   fixVerifiedBy(auditId: string): string | null {

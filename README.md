@@ -73,7 +73,7 @@ Other findings get guidance from the fix guide (`proposal_only`).
 - Enter the token under *Access token* in the UI (stored in the browser). The UI exchanges it for a 10-minute signed ticket (`POST /api/ticket`) and puts only the ticket in the WebSocket URL, because URLs end up in request logs. Scripts send `Authorization: Bearer <token>` (MCP, HTTP) or `?token=` on a WebSocket.
 - Every visitor gets `AUDITS_PER_IP_PER_HOUR` audits (default 5, rolling hour) across all sites, the demo shop included, token or not. IPs are stored only as truncated SHA-256 hashes. Scout and fix-verification audits are exempt.
 - **The demo needs no audit.** The demo shop's agent resets the shop to broken mode and saves a fresh audit every day at 05:30 UTC (and once on first start) as a system audit, so a group of reviewers behind one office IP can open the complete demo, read the findings and chat without using the per-IP limit. Only *Re-run audit* and the fix loop's verification run audits.
-- **Workers AI cost guard.** `CHAT_MESSAGES_PER_IP_PER_HOUR` (default 20) limits chat answers written by Llama per IP; deterministic commands (`audit`, `fix`, refusals) don't count. `AI_DAILY_NEURON_BUDGET` (default 50,000 neurons, about $0.55 a day at $0.011 per 1,000, of which the first 10,000 are free) caps all Workers AI calls per UTC day, chat and report explanations together. `aiModel()` checks the budget in `AuditQuota` before every call and adds the call's neurons afterwards, estimated from the reported token usage at the model's published rates (`src/shared/neurons.ts`). Failed calls count nothing. Once the budget is used up, the chat shows the over-quota message and reports use the fix guide. Calls already running finish, so the budget can be exceeded by a few calls. Each call's estimate is logged as `neurons` on `workers_ai_call`.
+- **Workers AI limits:** see *Runs on the free tier* below.
 - `DAILY_AUDIT_CAP` (default 50) counts every audit, and `DEMO_DAILY_RESERVE` (default 20) of them are reserved for the demo shop: other sites stop at 30 a day, so token holders can't use up the demo, and the per-IP limit keeps one visitor from using up the reserve.
 - The Worker sets the identity headers itself and drops any client-sent copies.
 
@@ -181,6 +181,17 @@ Then set `FIXTURE_ORIGIN` in `wrangler.jsonc` to the fixture's workers.dev URL a
 npm run deploy         # vite build && wrangler deploy
 ```
 
+## Runs on the free tier
+
+The deployment stays inside the Workers AI free allocation (10,000 neurons per day, reset at 00:00 UTC). Only explanations and chat answers use the model; every check, fix proposal, apply and verification is deterministic code and works without it.
+
+- **Budget.** `AI_DAILY_NEURON_BUDGET` (default 9,000) caps all Workers AI calls per UTC day, kept in the `AuditQuota` Durable Object. `aiModel()` checks it before every call and adds each call's neurons afterwards: from the token usage Workers AI reports, or estimated from the text when it doesn't (`usage: "reported" | "estimated"` and `neurons` on every `workers_ai_call` log line; rates in `src/shared/neurons.ts`). Failed calls count nothing. If Workers AI itself refuses ("daily free allocation used up"), the day is marked exhausted and nothing else is sent until 00:00 UTC.
+- **Chat caps.** A chat answer costs about 200 neurons (about 4k prompt tokens with the findings, about 300 out). `CHAT_DAILY_ANSWERS` (default 30, about 6,000 neurons, 60% of the allocation) caps AI chat answers per day across all visitors, and `CHAT_MESSAGES_PER_IP_PER_HOUR` (default 10) per network. Deterministic replies (`audit`, `fix`, refusals) and saved answers don't count.
+- **Saved explanations.** A finding's AI explanation is stored with a signature of its text (id, subject, severity, title, expected, actual, with numbers masked). Re-audits keep the explanation while the signature matches, including after the finding is resolved and comes back, so the demo's daily reset and its reset after a fix make no Workers AI calls. Only a finding whose text changes gets a new explanation.
+- **Saved answers.** Common questions are keyed by intent ("which first?", "summarize the audit", "why is X failing?", "how do I fix X?") or by their normalized text, per fingerprint of the open findings (`src/shared/chat-cache.ts`). The same question about the same findings gets the saved answer, marked *Saved answer for these findings (no AI call)*. For the demo shop, the audit workflow pre-answers the four suggested questions once per fingerprint (`suggested_answers` step); they are clickable chips in the demo chat.
+- **Graceful degradation.** When the budget, the allocation or the daily answers run out, the UI shows "AI explanations are paused until 00:00 UTC (free tier); all checks and fixes still work" (`/api/ai-status`). The chat says the same and still serves saved answers and suggestions; new reports use the fix guide text instead of AI explanations.
+- **Per-browser demo chat.** The demo shop's findings are shared, but each browser chats in its own thread (`demo-<random id>`), which reads the demo's findings, saved answers and fixes over Durable Object RPC. *Clear chat* empties it. When a fix is verified, the result is posted to the thread that applied it, and the demo shop resets itself 10 minutes later (reusing its saved explanations and answers).
+
 ## Safety limits
 
 - Targets must be `http(s)`, without credentials, and not localhost / private / reserved IPs / IPv6 literals / `.local`-style names (the fixture is always allowed). Hostnames that resolve to private IPs are not detected.
@@ -192,15 +203,15 @@ npm run deploy         # vite build && wrangler deploy
 
 From the Workers best-practices review (fixed in that pass: private-by-default reads, quota DO not routable, token kept out of WebSocket URLs, per-IP chat limit, evidence retention, explicit column migrations, webhook timeout, step-size guard, structured logs, traces on):
 
-- **Workers AI budget.** Neurons are estimated from token counts, not read from billing, so check the dashboard's Workers AI usage against `AI_DAILY_NEURON_BUDGET` now and then. On the Workers Free plan, Cloudflare's own 10,000-neuron allocation runs out first (a chat turn is about 170 neurons).
-- **The demo chat is shared.** Every anonymous visitor sees the same demo-shop chat history, and the last 8 messages are part of each answer's context.
-- **The demo can show the fixed state.** After someone approves the PF-1 fix, the demo shows PF-1 resolved until the next daily refresh (05:30 UTC) or *Reset demo*.
+- **Workers AI budget.** Neurons are computed from token counts at published rates, not read from billing, so compare the dashboard's Workers AI usage with the `neurons` logs now and then. Several calls running at once can overshoot the budget slightly.
+- **Saved answers can go stale.** A saved answer is reused while the open findings keep the same fingerprint; changing the prompt or the model does not clear them (up to 200 per site are kept).
+- **The demo can show the fixed state** for up to 10 minutes after a verified fix (or until *Reset demo*).
+- Demo threads and home chats (one Durable Object per browser) are never deleted.
 - `?token=` on a WebSocket is still accepted for scripts; if used, the token lands in request logs. The UI uses tickets. A ticket is a bearer credential for 10 minutes.
 - One global `AuditQuota` Durable Object serializes every quota check. That's fine at demo scale; shard by client hash if traffic grows.
 - `render_sessions` retries twice, so a failing site can use up to 3 Browser Run sessions per audit (each is closed in `finally`, `keep_alive` 120 s).
 - Raw evidence is kept for the latest 20 audits per site; older audits keep their findings and observations.
 - Progress updates are sent outside workflow steps, so a replay can repeat one (cosmetic).
-- Home-chat Durable Objects (one per browser) are never deleted.
 - The `BROWSER` binding is cast with `as unknown as` because `@cloudflare/puppeteer` 2.0.1's types predate the Browser Run binding type.
 - Paraphrased status changes the classifier doesn't catch ("forget about CN-1…") rely on the model's prompt (see the extras in the eval).
 

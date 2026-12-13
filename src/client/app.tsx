@@ -6,7 +6,8 @@ import type { FindingView, SiteAgent, SiteState } from "../agent/site-agent";
 import type { SiteConfig } from "../shared/evidence";
 import { APPLY_FIX_TOOL, applyFixLine } from "../shared/approval";
 import { explanationSourceLabel } from "../shared/model-label";
-import { isHomeName, newHomeName, siteKey } from "../shared/site";
+import { demoThreadFor, isHomeName, newHomeName, siteKey } from "../shared/site";
+import type { AiStatus } from "../agent/quota";
 
 const AUDIT_COMMAND = /^\s*\/?audit\s+(\S+)/i;
 
@@ -64,6 +65,20 @@ export default function App() {
   const [fixture, setFixture] = useState<{ fixtureOrigin: string; fixtureHost: string } | null>(null);
   const [token, setToken] = useState(readToken);
   const [principal, setPrincipal] = useState<"token" | "anon" | null>(null);
+  const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
+
+  function refreshAiStatus() {
+    fetch("/api/ai-status")
+      .then((r) => r.json() as Promise<AiStatus>)
+      .then(setAiStatus)
+      .catch(() => {});
+  }
+
+  useEffect(() => {
+    refreshAiStatus();
+    const timer = setInterval(refreshAiStatus, 60_000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     fetch("/api/whoami", token ? { headers: { authorization: `Bearer ${token}` } } : undefined)
@@ -119,6 +134,12 @@ export default function App() {
           </form>
         </div>
       </header>
+      {aiStatus?.paused && (
+        <p role="status" className="mt-2 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+          AI explanations are paused until 00:00 UTC (free tier); all checks and fixes still work.
+          {aiStatus.reason === "chat" ? " Suggested questions still answer from saved answers." : ""}
+        </p>
+      )}
       {/* Private by default: other sites need the token (the server refuses the connection too). */}
       {!isHomeName(site) && site !== fixture?.fixtureHost && principal === "anon" ? (
         <Locked site={site} onDemo={fixture ? () => openSite(fixture.fixtureHost) : undefined} />
@@ -127,7 +148,9 @@ export default function App() {
       <Workspace
         key={`${site}|${token}`}
         site={site}
+        home={home}
         token={token}
+        onTurnDone={refreshAiStatus}
         fixture={fixture}
         pending={pending}
         onPendingSent={() => setPending(null)}
@@ -195,34 +218,33 @@ function Locked({ site, onDemo }: { site: string; onDemo?: () => void }) {
   );
 }
 
-function Workspace({
-  site,
-  token,
-  fixture,
-  pending,
-  onPendingSent,
-  onOtherSite
-}: {
+type SiteConnection = ReturnType<typeof useAgent<SiteAgent, SiteState>>;
+
+function connectionOptions(token: string) {
+  // The token itself never goes in the WebSocket URL (URLs are logged): a short-lived ticket does.
+  return { query: token ? () => wsTicket(token) : undefined, queryDeps: [token], cacheTtl: 4 * 60_000 };
+}
+
+type ChatPaneProps = {
   site: string;
-  token: string;
-  fixture: { fixtureOrigin: string; fixtureHost: string } | null;
+  suggestions: string[];
   pending: string | null;
   onPendingSent: () => void;
   onOtherSite: (site: string, message?: string) => void;
-}) {
-  const [state, setState] = useState<SiteState | undefined>();
-  const agent = useAgent<SiteAgent, SiteState>({
-    agent: "SiteAgent",
-    name: site,
-    // The token itself never goes in the WebSocket URL (URLs are logged): a short-lived ticket does.
-    query: token ? () => wsTicket(token) : undefined,
-    queryDeps: [token],
-    cacheTtl: 4 * 60_000,
-    onStateUpdate: setState
-  });
+  /** Lets the Findings panel send "fix <id>" to whichever agent runs the chat. */
+  sendRef: { current: ((text: string) => void) | null };
+  onTurnDone: () => void;
+};
+
+/** The demo shop's chat runs in this browser's own thread agent; findings still come from the demo shop. */
+function ThreadChat({ name, token, ...props }: ChatPaneProps & { name: string; token: string }) {
+  const agent = useAgent<SiteAgent, SiteState>({ agent: "SiteAgent", name, ...connectionOptions(token) });
+  return <ChatPane agent={agent} {...props} />;
+}
+
+function ChatPane({ agent, pending, onPendingSent, sendRef, onTurnDone, ...props }: ChatPaneProps & { agent: SiteConnection }) {
   const chat = useAgentChat({ agent });
-  const [auditError, setAuditError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  sendRef.current = (text) => chat.sendMessage({ text });
 
   useEffect(() => {
     if (!pending) return;
@@ -237,6 +259,62 @@ function Workspace({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pending]);
+
+  // A finished turn may have used the last of today's AI budget: refresh the banner.
+  const wasBusy = useRef(false);
+  useEffect(() => {
+    const busy = chat.status === "submitted" || chat.status === "streaming";
+    if (wasBusy.current && !busy) onTurnDone();
+    wasBusy.current = busy;
+  }, [chat.status, onTurnDone]);
+
+  return <Chat chat={chat} {...props} />;
+}
+
+function Workspace({
+  site,
+  home,
+  token,
+  fixture,
+  pending,
+  onPendingSent,
+  onOtherSite,
+  onTurnDone
+}: {
+  site: string;
+  home: string;
+  token: string;
+  onTurnDone: () => void;
+  fixture: { fixtureOrigin: string; fixtureHost: string } | null;
+  pending: string | null;
+  onPendingSent: () => void;
+  onOtherSite: (site: string, message?: string) => void;
+}) {
+  const [state, setState] = useState<SiteState | undefined>();
+  const agent = useAgent<SiteAgent, SiteState>({
+    agent: "SiteAgent",
+    name: site,
+    ...connectionOptions(token),
+    onStateUpdate: setState
+  });
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const sendRef = useRef<((text: string) => void) | null>(null);
+  const paneProps: ChatPaneProps = {
+    site,
+    suggestions: state?.suggestions ?? [],
+    pending,
+    onPendingSent,
+    onOtherSite,
+    sendRef,
+    onTurnDone
+  };
+  const chatPane =
+    site === fixture?.fixtureHost ? (
+      <ThreadChat name={demoThreadFor(home)} token={token} {...paneProps} />
+    ) : (
+      <ChatPane agent={agent} {...paneProps} />
+    );
 
   async function runAudit() {
     setAuditError(null);
@@ -269,7 +347,7 @@ function Workspace({
   if (isHomeName(site)) {
     return (
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
-        <Chat site={site} chat={chat} onOtherSite={onOtherSite} />
+        {chatPane}
         <aside className="space-y-3 py-4 text-sm lg:border-l lg:border-stone-200 lg:pl-4 dark:lg:border-stone-800">
           <h2 className="font-semibold">Audit a site</h2>
           <p className="text-stone-600 dark:text-stone-400">
@@ -294,7 +372,7 @@ function Workspace({
 
   return (
     <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
-      <Chat site={site} chat={chat} onOtherSite={onOtherSite} />
+      {chatPane}
       <aside className="min-h-0 space-y-3 overflow-y-auto border-stone-200 py-4 lg:border-l lg:pl-4 dark:border-stone-800">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
@@ -336,7 +414,7 @@ function Workspace({
         )}
         {state && <SiteSettings config={state.config} onSave={(patch) => agent.call("configureSite", [patch])} />}
         {state?.findings.map((f) => (
-          <FindingCard key={f.key} finding={f} model={state.model} onProposeFix={() => chat.sendMessage({ text: `fix ${f.key}` })} />
+          <FindingCard key={f.key} finding={f} model={state.model} onProposeFix={() => sendRef.current?.(`fix ${f.key}`)} />
         ))}
         {state?.audit?.status === "complete" && state.findings.length === 0 && (
           <p className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
@@ -513,10 +591,12 @@ function FindingCard({ finding: f, model, onProposeFix }: { finding: FindingView
 function Chat({
   site,
   chat,
+  suggestions,
   onOtherSite
 }: {
   site: string;
   chat: ReturnType<typeof useAgentChat>;
+  suggestions: string[];
   onOtherSite: (site: string, message?: string) => void;
 }) {
   const { messages, sendMessage, clearHistory, addToolApprovalResponse, status, stop } = chat;
@@ -633,6 +713,21 @@ function Chat({
         ))}
         <div ref={bottomRef} />
       </main>
+      {suggestions.length > 0 && (
+        <div className="flex flex-wrap gap-2 border-t border-stone-200 pt-3 dark:border-stone-800" aria-label="Suggested questions">
+          {suggestions.map((q) => (
+            <button
+              key={q}
+              type="button"
+              disabled={busy}
+              onClick={() => sendMessage({ text: q })}
+              className="rounded-full border border-orange-300 px-3 py-1 text-xs text-orange-800 hover:bg-orange-50 disabled:opacity-50 dark:border-orange-800 dark:text-orange-200 dark:hover:bg-orange-950/40"
+            >
+              {q}
+            </button>
+          ))}
+        </div>
+      )}
       <form onSubmit={submit} className="flex gap-2 border-t border-stone-200 py-4 dark:border-stone-800">
         <input
           value={input}
@@ -650,9 +745,10 @@ function Chat({
         <button
           type="button"
           onClick={clearHistory}
+          title="Clears this chat's history (the demo shop's chat is per browser)"
           className="rounded-md border border-stone-300 px-3 text-sm dark:border-stone-700"
         >
-          Clear
+          Clear chat
         </button>
       </form>
     </section>

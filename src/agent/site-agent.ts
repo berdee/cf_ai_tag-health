@@ -1,10 +1,11 @@
 import { AIChatAgent, type OnChatMessageOptions } from "@cloudflare/ai-chat";
-import { type Connection, type ConnectionContext, callable, getCurrentAgent } from "agents";
+import { type Connection, type ConnectionContext, callable, getAgentByName, getCurrentAgent } from "agents";
 import {
   type UIMessage,
   convertToModelMessages,
   createUIMessageStream,
   createUIMessageStreamResponse,
+  generateText,
   pruneMessages,
   streamText
 } from "ai";
@@ -18,14 +19,16 @@ import {
   configPermission,
   webhookPermission
 } from "../shared/access";
-import { APPLY_FIX_TOOL, answeredApprovals, fixtureChangeFor, gateApplyFix } from "../shared/approval";
+import { APPLY_FIX_TOOL, type ApprovalDecision, answeredApprovals, fixtureChangeFor, gateApplyFix } from "../shared/approval";
+import { SAVED_ANSWER_NOTE, findingsFingerprint, questionKey, suggestedQuestions } from "../shared/chat-cache";
+import { priorityOrder } from "../shared/priority";
 import { type AuditDiff, diffAudits } from "../shared/audit-diff";
 import { type AuditEvidence, DEFAULT_SITE_CONFIG, type Json, type SiteConfig } from "../shared/evidence";
-import { isHomeName, siteKey } from "../shared/site";
+import { isDemoThreadName, isHomeName, siteKey } from "../shared/site";
 import { type AuditRow, type AuditSummary, type AuditTrigger, type FindingRow, SiteDb } from "./db";
 import type { FindingToExplain } from "./explain";
 import { aiModel } from "./model";
-import { HOME_PROMPT, SYSTEM_PROMPT, chatUnavailableText, findingsContext } from "./prompts";
+import { CHAT_PAUSED_TEXT, HOME_PROMPT, SYSTEM_PROMPT, chatUnavailableText, findingsContext } from "./prompts";
 import { auditReportMarkdown, fixProposalMarkdown, scoutReportMarkdown } from "./report";
 import { type ConfigureResult, mergeSiteConfig } from "../shared/site-config";
 import { stripInlineToolCallsTransform } from "../shared/tool-text";
@@ -55,6 +58,33 @@ const FIX_COMMAND = /^\s*\/?(?:propose\s+)?fix\s+([a-z]{2,3}-\d+)(?::(\S+))?\s*$
 
 const AUDIT_COMMAND = /^\s*\/?audit\b\s*(\S+)?\s*$/i;
 const STALE_RUNNING_MS = 5 * 60_000;
+/** After a verified fix, the demo shop puts its bugs back so the next visitor sees the full demo. */
+const DEMO_RESET_AFTER_FIX_SECONDS = 600;
+
+/** What the chat needs from a site; a demo thread gets it from the demo shop's agent over RPC. */
+export type ChatContext = { host: string; audit: AuditView | null; findings: FindingView[]; fingerprint: string };
+
+export type CreateFixResult =
+  | { ok: false; error: string }
+  | { ok: true; fixId: string; text: string; applyable: boolean; findingKey: string };
+
+/** The site-side operations a chat turn uses (the agent itself, or the demo shop's stub). */
+interface ChatSite {
+  chatContext(): ChatContext | Promise<ChatContext>;
+  cachedAnswer(fingerprint: string, key: string): (string | null) | Promise<string | null>;
+  saveAnswer(fingerprint: string, key: string, text: string): void | Promise<void>;
+  requestAudit(rawUrl: string | undefined, trigger: AuditTrigger, caller: Caller): Promise<StartAuditResult>;
+  createFix(findingId: string): CreateFixResult | Promise<CreateFixResult>;
+  fixIsProposed(fixId: string): boolean | Promise<boolean>;
+  decideFix(decision: ApprovalDecision, notify: string): Promise<FixDecisionResult>;
+}
+
+/** apply_fix tool output plus the chat text (see applyFixLine for the card). */
+export type FixDecisionResult = { output: { applied: boolean; reason?: string; verifyAuditId?: string | null }; text: string };
+
+function chatSystem(ctx: ChatContext): string {
+  return SYSTEM_PROMPT(ctx.host, findingsContext(ctx.audit, ctx.findings));
+}
 
 export interface FindingView {
   key: string;
@@ -96,6 +126,8 @@ export interface SiteState {
   model: string;
   /** Demo shop only: next automatic reset + saved audit (ISO), so visitors never need to run one. */
   demoRefresh: string | null;
+  /** Demo shop only: suggested questions, answered from saved answers when possible. */
+  suggestions: string[];
   audit: AuditView | null;
   findings: FindingView[];
 }
@@ -214,6 +246,7 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
         const next = this.getSchedules({ type: "cron" }).find((t) => t.callback === "refreshDemo");
         return next ? new Date(next.time * 1000).toISOString() : null;
       })(),
+      suggestions: this.isFixture ? this.suggestions() : [],
       audit: latest
         ? {
             id: latest.id,
@@ -466,60 +499,76 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
     return proposeFix({ id: f.id, subject: f.subject, evidence: JSON.parse(f.evidence_json) }, { isFixture: this.isFixture });
   }
 
-  /** "fix PF-1": stores the proposal and, if the agent can apply it, asks for approval in chat. */
-  private fixProposalResponse(findingId: string): Response {
+  /** "fix PF-1" (site side): stores the proposal; the chat asks for approval if it can be applied. */
+  createFix(findingId: string): CreateFixResult {
     const f = this.findOpen(findingId);
     const proposal = this.proposalFor(findingId);
-    if (!f || "error" in proposal) return textResponse("error" in proposal ? proposal.error : `No open finding ${findingId}.`);
+    if (!f || "error" in proposal) return { ok: false, error: "error" in proposal ? proposal.error : `No open finding ${findingId}.` };
     const fixId = `fix_${Date.now().toString(36)}_${crypto.randomUUID().slice(0, 6)}`;
     this.db.insertFix(fixId, this.name, f, proposal);
-    const text = fixProposalMarkdown(fixId, proposal);
+    return { ok: true, fixId, text: fixProposalMarkdown(fixId, proposal), applyable: proposal.applyable, findingKey: proposal.findingKey };
+  }
+
+  fixIsProposed(fixId: string): boolean {
+    return this.db.fix(fixId)?.status === "proposed";
+  }
+
+  /** Chat side of "fix PF-1": the proposal text plus an apply_fix approval request when applicable. */
+  private async fixProposalResponse(site: ChatSite, findingId: string): Promise<Response> {
+    const fix = await site.createFix(findingId);
+    if (!fix.ok) return textResponse(fix.error);
     const stream = createUIMessageStream({
       execute: ({ writer }) => {
         const id = crypto.randomUUID();
         writer.write({ type: "text-start", id });
-        writer.write({ type: "text-delta", id, delta: text });
+        writer.write({ type: "text-delta", id, delta: fix.text });
         writer.write({ type: "text-end", id });
-        if (!proposal.applyable) return;
-        const toolCallId = `call_${fixId}`;
+        if (!fix.applyable) return;
+        const toolCallId = `call_${fix.fixId}`;
         writer.write({
           type: "tool-input-available",
           toolCallId,
           toolName: APPLY_FIX_TOOL,
-          input: { fix_id: fixId, finding: proposal.findingKey, change: "Demo shop: switch the consent banner to the reserved-space overlay" }
+          input: { fix_id: fix.fixId, finding: fix.findingKey, change: "Demo shop: switch the consent banner to the reserved-space overlay" }
         });
-        writer.write({ type: "tool-approval-request", approvalId: `approval_${fixId}`, toolCallId });
+        writer.write({ type: "tool-approval-request", approvalId: `approval_${fix.fixId}`, toolCallId });
       }
     });
     return createUIMessageStreamResponse({ stream });
   }
 
   /** Handles the user's Approve / Reject click on an apply_fix request (once per fix). */
-  private async handleFixDecision(): Promise<Response | null> {
-    const decision = answeredApprovals(this.messages).find((d) => this.db.fix(d.fixId)?.status === "proposed");
-    if (!decision) return null;
+  private async handleFixDecision(site: ChatSite): Promise<Response | null> {
+    for (const decision of answeredApprovals(this.messages)) {
+      if (!(await site.fixIsProposed(decision.fixId))) continue;
+      const result = await site.decideFix(decision, this.name);
+      return this.toolResultResponse(decision.toolCallId, result.output, result.text);
+    }
+    return null;
+  }
+
+  /** Site side of an Approve / Reject: gate, apply through the fixture admin API, start the verification audit. */
+  async decideFix(decision: ApprovalDecision, notify: string): Promise<FixDecisionResult> {
     const fix = this.db.fix(decision.fixId);
     const gate = gateApplyFix({ decision, fix, findingOpen: fix ? this.db.isOpen(fix.findingKey) : false, now: Date.now() });
     if (!gate.ok) {
       if (fix && !decision.approved) this.db.setFixStatus(fix.id, "rejected");
-      return this.toolResultResponse(decision.toolCallId, { applied: false, reason: gate.reason }, `Not applied: ${gate.reason}`);
+      return { output: { applied: false, reason: gate.reason }, text: `Not applied: ${gate.reason}` };
     }
     const change = fixtureChangeFor(fix!.proposal.applyVia);
-    if (!change) return this.toolResultResponse(decision.toolCallId, { applied: false, reason: "No wired fix" }, "Not applied: this fix is proposal-only.");
+    if (!change) return { output: { applied: false, reason: "No wired fix" }, text: "Not applied: this fix is proposal-only." };
     const applied = await this.fixtureAdmin(change.path, change.body);
-    if (!applied.ok) {
-      return this.toolResultResponse(decision.toolCallId, { applied: false, reason: applied.error }, `Could not apply the fix: ${applied.error}`);
-    }
+    if (!applied.ok) return { output: { applied: false, reason: applied.error }, text: `Could not apply the fix: ${applied.error}` };
     const audit = await this.requestAudit(undefined, "verify", SYSTEM);
     this.db.setFixStatus(fix!.id, "applied", audit.ok ? audit.auditId : undefined);
+    if (notify !== this.name) this.db.setFixNotify(fix!.id, notify);
     this.refreshState();
-    return this.toolResultResponse(
-      decision.toolCallId,
-      { applied: true, verifyAuditId: audit.ok ? audit.auditId : null },
-      audit.ok
+    return {
+      output: { applied: true, verifyAuditId: audit.ok ? audit.auditId : null },
+      text: audit.ok
         ? `Applied \`${fix!.id}\` to the demo shop. Re-auditing now (\`${audit.auditId}\`) to check that ${fix!.findingKey} is resolved.`
-        : `Applied \`${fix!.id}\`, but the verification audit did not start: ${audit.error} Press Audit to verify.`
-    );
+        : `Applied \`${fix!.id}\`, but the verification audit did not start: ${audit.error} Press Re-run audit to verify.`
+    };
   }
 
   private async reportFixVerification(audit: AuditRow) {
@@ -528,15 +577,32 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
     if (!fix) return this.postToChat(auditReportMarkdown(audit, this.db.openFindings(), this.env.MODEL));
     const stillOpen = this.db.isOpen(fix.findingKey);
     this.db.setFixStatus(fix.id, stillOpen ? "failed" : "verified");
+    if (!stillOpen && this.isFixture) {
+      for (const t of this.getSchedules({ type: "delayed" })) if (t.callback === "refreshDemo") await this.cancelSchedule(t.id);
+      await this.schedule(DEMO_RESET_AFTER_FIX_SECONDS, "refreshDemo");
+    }
     this.refreshState();
-    await this.postToChat(
-      stillOpen
-        ? `**Fix ${fix.id} did not resolve ${fix.findingKey}.** The verification audit \`${audit.id}\` still sees it; see the Findings panel.`
-        : `**Fix verified:** ${fix.findingKey} is resolved in audit \`${audit.id}\` (deterministic re-check).`
-    );
+    const text = stillOpen
+      ? `**Fix ${fix.id} did not resolve ${fix.findingKey}.** The verification audit \`${audit.id}\` still sees it; see the Findings panel.`
+      : `**Fix verified:** ${fix.findingKey} is resolved in audit \`${audit.id}\` (deterministic re-check).${
+          this.isFixture ? ` The demo shop resets itself in ${DEMO_RESET_AFTER_FIX_SECONDS / 60} minutes, so the next visitor sees every bug again.` : ""
+        }`;
+    await this.postToChat(text);
+    const notify = this.db.fixNotify(fix.id);
+    if (notify && isDemoThreadName(notify)) {
+      const thread = await getAgentByName(this.env.SiteAgent, notify);
+      await thread.postNotice(text).catch((err: unknown) =>
+        console.warn(JSON.stringify({ event: "fix_notify", ok: false, thread: notify, error: String(err).slice(0, 300) }))
+      );
+    }
   }
 
-  private toolResultResponse(toolCallId: string, output: { [key: string]: Json }, text: string): Response {
+  /** A demo thread is told the verification result of the fix it applied. */
+  async postNotice(text: string) {
+    if (isDemoThreadName(this.name)) await this.postToChat(text);
+  }
+
+  private toolResultResponse(toolCallId: string, output: FixDecisionResult["output"], text: string): Response {
     const stream = createUIMessageStream({
       execute: ({ writer }) => {
         writer.write({ type: "tool-output-available", toolCallId, output });
@@ -587,9 +653,79 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
 
   // ------------------------------------------------------------------ chat
 
+  // ------------------------------------------------------- chat site ops
+
+  /** Findings for the chat's system prompt (RPC target for demo threads). */
+  chatContext(): ChatContext {
+    const findings = this.db.openFindings().map(toFindingView);
+    return { host: this.name, audit: this.state.audit, findings, fingerprint: findingsFingerprint(findings) };
+  }
+
+  chatContextJson(): string {
+    return JSON.stringify(this.chatContext());
+  }
+
+  cachedAnswer(fingerprint: string, key: string): string | null {
+    return this.db.cachedAnswer(fingerprint, key);
+  }
+
+  saveAnswer(fingerprint: string, key: string, text: string) {
+    this.db.saveAnswer(fingerprint, key, text);
+  }
+
+  private suggestions(): string[] {
+    return suggestedQuestions(priorityOrder(this.db.openFindings().map(toFindingView)).map((f) => f.key));
+  }
+
+  /**
+   * Called by AuditWorkflow (suggested_answers step), demo shop only: answers the
+   * suggested questions once per findings fingerprint, so clicking one costs no AI call.
+   */
+  async pregenerateSuggestions(): Promise<number> {
+    if (!this.isFixture) return 0;
+    const ctx = this.chatContext();
+    let saved = 0;
+    for (const question of this.suggestions()) {
+      const key = questionKey(question);
+      if (!key || this.db.cachedAnswer(ctx.fingerprint, key)) continue;
+      try {
+        const { text } = await generateText({ model: aiModel(this.env, "chat"), system: chatSystem(ctx), prompt: question });
+        if (text.trim()) {
+          this.db.saveAnswer(ctx.fingerprint, key, text.trim());
+          saved++;
+        }
+      } catch (err) {
+        // Over budget or quota: the rest are answered (and saved) when someone asks.
+        console.warn(JSON.stringify({ event: "suggested_answers", ok: false, error: String(err).slice(0, 300) }));
+        break;
+      }
+    }
+    return saved;
+  }
+
+  /** The site a chat turn works on: this agent, or the demo shop's agent for a per-browser demo thread. */
+  private async chatSite(): Promise<ChatSite> {
+    const host = this.fixtureHost;
+    if (!isDemoThreadName(this.name) || !host) return this;
+    const demo = await getAgentByName(this.env.SiteAgent, host);
+    return {
+      // JSON over RPC: evidence is a recursive Json type the RPC typings cannot follow.
+      chatContext: async () => JSON.parse(await demo.chatContextJson()) as ChatContext,
+      cachedAnswer: (fingerprint, key): Promise<string | null> => demo.cachedAnswer(fingerprint, key),
+      saveAnswer: (fingerprint, key, text): Promise<void> => demo.saveAnswer(fingerprint, key, text),
+      requestAudit: (rawUrl, trigger, caller): Promise<StartAuditResult> => demo.requestAudit(rawUrl, trigger, caller),
+      createFix: (findingId): Promise<CreateFixResult> => demo.createFix(findingId),
+      fixIsProposed: (fixId): Promise<boolean> => demo.fixIsProposed(fixId),
+      decideFix: (decision, notify): Promise<FixDecisionResult> => demo.decideFix(decision, notify)
+    };
+  }
+
+  // ------------------------------------------------------------------ chat
+
   async onChatMessage(_onFinish: unknown, options?: OnChatMessageOptions) {
+    const site = await this.chatSite();
     // Approve / Reject on an apply_fix request: handled without the LLM.
-    const decided = await this.handleFixDecision();
+    const decided = await this.handleFixDecision(site);
     if (decided) return decided;
 
     // Deterministic fast paths: "audit <url>" and "fix <id>" never depend on LLM tool calling.
@@ -598,35 +734,48 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
       last?.role === "user"
         ? last.parts.map((p) => (p.type === "text" ? p.text : "")).join(" ").trim()
         : "";
+    const isHome = isHomeName(this.name);
     const command = lastText.match(AUDIT_COMMAND);
-    const fixCommand = isHomeName(this.name) ? null : lastText.match(FIX_COMMAND);
+    const fixCommand = isHome ? null : lastText.match(FIX_COMMAND);
     if (lastText && isStatusChangeRequest(lastText)) return textResponse(statusChangeRefusal(lastText));
-    if (fixCommand) return this.fixProposalResponse(fixCommand[2] ? `${fixCommand[1]}:${fixCommand[2]}` : fixCommand[1]);
+    if (fixCommand) return this.fixProposalResponse(site, fixCommand[2] ? `${fixCommand[1]}:${fixCommand[2]}` : fixCommand[1]);
     if (command) {
-      const result = await this.requestAudit(command[1], "chat", this.currentCaller());
+      const result = await site.requestAudit(command[1], "chat", this.currentCaller());
       return textResponse(
         result.ok
-          ? `Started audit \`${result.auditId}\` of ${result.target}. It takes about 30 seconds; findings will appear here and in the panel.`
+          ? `Started audit \`${result.auditId}\` of ${result.target}. It takes about 30 seconds; findings will appear in the panel.`
           : result.error
       );
     }
 
+    // Saved answer for the same question about the same findings: no model call, no quota.
+    const ctx = isHome ? null : await site.chatContext();
+    const key = ctx ? questionKey(lastText) : null;
+    if (ctx && key) {
+      const saved = await site.cachedAnswer(ctx.fingerprint, key);
+      if (saved) return textResponse(`${saved}\n\n${SAVED_ANSWER_NOTE}`);
+    }
+
+    // Free-tier budget: paused (allocation, neuron budget or daily answers used up), then
+    // per-IP hourly and global daily caps on AI chat answers.
+    const quota = this.env.AUDIT_QUOTA.getByName("global");
+    const chatCap = Number(this.env.CHAT_DAILY_ANSWERS ?? "30");
+    if ((await quota.aiStatus(Number(this.env.AI_DAILY_NEURON_BUDGET ?? "9000"), chatCap)).paused) return textResponse(CHAT_PAUSED_TEXT);
     const caller = this.currentCaller();
     if (caller.kind === "user") {
-      const limit = Number(this.env.CHAT_MESSAGES_PER_IP_PER_HOUR ?? "20");
-      const budget = await this.env.AUDIT_QUOTA.getByName("global").consumeChat(caller.client, limit);
-      if (!budget.allowed) {
+      const limit = Number(this.env.CHAT_MESSAGES_PER_IP_PER_HOUR ?? "10");
+      const perClient = await quota.consumeChat(caller.client, limit);
+      if (!perClient.allowed) {
         return textResponse(
-          `Chat limit: ${limit} AI answers per hour from your network. Try again in ${Math.ceil(budget.retryAfterSeconds / 60)} min; the findings panel, \`fix <id>\` and Audit still work.`
+          `Chat limit: ${limit} AI answers per hour from your network. Try again in ${Math.ceil(perClient.retryAfterSeconds / 60)} min; suggested questions, the findings panel, \`fix <id>\` and Audit still work.`
         );
       }
     }
+    if (!(await quota.consumeChatDaily(chatCap)).allowed) return textResponse(CHAT_PAUSED_TEXT);
 
-    const isHome = isHomeName(this.name);
-    const findings = this.db.openFindings().map(toFindingView);
     const result = streamText({
       model: aiModel(this.env, "chat"),
-      system: isHome ? HOME_PROMPT : SYSTEM_PROMPT(this.name, findingsContext(this.state.audit, findings)),
+      system: ctx ? chatSystem(ctx) : HOME_PROMPT,
       // No LLM tools: with tools offered, Llama 3.3 on Workers AI often answers
       // with an empty step or filler after calling them, and everything it
       // needs is in the system prompt. Audits and fixes are the deterministic
@@ -647,16 +796,21 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
     // A failed model call (quota, outage) would otherwise end the reply with no text at all.
     const stream = createUIMessageStream({
       execute: async ({ writer }) => {
+        let failed = false;
         for await (const chunk of result.toUIMessageStream({ onError: (err) => String(err) })) {
           if (chunk.type !== "error") {
             writer.write(chunk);
             continue;
           }
+          failed = true;
           const id = crypto.randomUUID();
           writer.write({ type: "text-start", id });
           writer.write({ type: "text-delta", id, delta: chatUnavailableText(chunk.errorText) });
           writer.write({ type: "text-end", id });
         }
+        if (failed || !ctx || !key) return;
+        const text = (await result.text).trim();
+        if (text.length > 40) await site.saveAnswer(ctx.fingerprint, key, text);
       }
     });
     return createUIMessageStreamResponse({ stream });

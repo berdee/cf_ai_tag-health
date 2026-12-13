@@ -1,6 +1,6 @@
 import { routeAgentRequest } from "agents";
 import { CLIENT_HEADER, type Caller, PRINCIPAL_HEADER, type Principal, readPermission, siteAgentName } from "./shared/access";
-import { isHomeName, siteKey } from "./shared/site";
+import { isDemoThreadName, isHomeName, siteKey } from "./shared/site";
 import { handleMcp } from "./mcp";
 
 export { AuditQuota } from "./agent/quota";
@@ -80,6 +80,14 @@ export default {
     if (url.pathname === "/api/config") {
       return Response.json({ fixtureOrigin: env.FIXTURE_ORIGIN, fixtureHost: siteKey(env.FIXTURE_ORIGIN ?? "") });
     }
+    if (url.pathname === "/api/ai-status") {
+      // Drives the "AI paused" banner: free-tier budget, Workers AI allocation, daily chat answers.
+      const status = await env.AUDIT_QUOTA.getByName("global").aiStatus(
+        Number(env.AI_DAILY_NEURON_BUDGET ?? "9000"),
+        Number(env.CHAT_DAILY_ANSWERS ?? "30")
+      );
+      return Response.json(status, { headers: { "cache-control": "no-store" } });
+    }
     const caller = await identify(request, env);
     if (url.pathname === "/api/whoami") {
       return Response.json({ principal: caller.principal, tokenConfigured: Boolean(env.AUDIT_ACCESS_TOKEN) });
@@ -95,7 +103,7 @@ export default {
       // a site needs the token unless it is the demo shop or the caller's home chat.
       const name = siteAgentName(url.pathname);
       if (!name) return new Response("Not found", { status: 404 });
-      const allowed = readPermission(caller, { isDemo: name === siteKey(env.FIXTURE_ORIGIN ?? ""), isHome: isHomeName(name) });
+      const allowed = readPermission(caller, { isDemo: name === siteKey(env.FIXTURE_ORIGIN ?? ""), isHome: isHomeName(name) || isDemoThreadName(name) });
       if (!allowed.ok) return Response.json({ error: allowed.reason }, { status: 403 });
     }
     return (

@@ -58,6 +58,16 @@ export class AuditWorkflow extends AgentWorkflow<SiteAgent, AuditParams> {
       console.warn(JSON.stringify({ event: "llm_report", ok: false, auditId, error: String(err).slice(0, 300) }));
     }
 
+    // Demo shop only: answer the suggested chat questions once per findings fingerprint
+    // (no-op when they are already saved, e.g. after the daily reset).
+    try {
+      await step.do("suggested_answers", { retries: { limit: 0, delay: "1 second" }, timeout: "3 minutes" }, async () =>
+        this.agent.pregenerateSuggestions()
+      );
+    } catch (err) {
+      console.warn(JSON.stringify({ event: "suggested_answers", ok: false, auditId, error: String(err).slice(0, 300) }));
+    }
+
     await step.reportComplete({ auditId });
     return { auditId };
   }

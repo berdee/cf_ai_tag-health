@@ -18,6 +18,8 @@ assert.equal(await status(`/agents/site-agent/home/get-messages`), 403, "the old
 assert.equal(await status(`/agents/audit-quota/global`), 404, "the quota object is not routable");
 assert.equal(await status(`/agents/site-agent/${fixtureHost}/get-messages`), 200, "anonymous: the demo shop is public");
 assert.equal(await status(`/agents/site-agent/${home}/get-messages`), 200, "anonymous: own home chat");
+assert.equal(await status(`/agents/site-agent/demo-${crypto.randomUUID().replaceAll("-", "")}/get-messages`), 200, "anonymous: own demo chat thread");
+assert.equal(await status(`/agents/site-agent/demo-x/get-messages`), 403, "a short demo- name is just a private site name");
 assert.equal(await status(`/agents/site-agent/${PRIVATE_SITE}/get-messages`, TOKEN), 200, "token: any site");
 assert.equal(await status(`/agents/site-agent/${PRIVATE_SITE}/get-messages?token=${encodeURIComponent(TOKEN)}`), 200, "token in the query (browser WebSockets)");
 
