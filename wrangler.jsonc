@@ -45,7 +45,10 @@
     // Per client IP, across all sites (demo shop included); scout and fix verification are exempt.
     "AUDITS_PER_IP_PER_HOUR": "5",
     // Chat answers written by the model, per client IP (the deterministic commands and refusals are free).
-    "CHAT_MESSAGES_PER_IP_PER_HOUR": "30",
+    "CHAT_MESSAGES_PER_IP_PER_HOUR": "20",
+    // Global daily Workers AI budget in estimated neurons (chat + report explanations; ~$0.55/day at $0.011 per 1k).
+    // Over budget, chat says the model is over quota and reports use the fix guide. "0" disables the guard.
+    "AI_DAILY_NEURON_BUDGET": "50000",
     // Workers AI model for the report explanations and the chat.
     "MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
     // AI Gateway id for Workers AI calls ("default" is created on first use); "" calls Workers AI directly.

@@ -2,7 +2,7 @@ import { generateText } from "ai";
 import { PLAYBOOK, templateExplanation } from "../checks/playbook";
 import type { CheckId } from "../checks";
 import { isUsableExplanation } from "../shared/explanation-guard";
-import { aiModel } from "./model";
+import { type AiEnv, aiModel } from "./model";
 
 export interface FindingToExplain {
   key: string;
@@ -28,7 +28,7 @@ Write exactly three short paragraphs, at most 110 words in total:
  * text stored next to the finding; it cannot open, close or change findings.
  * Falls back to the fixed playbook text when the model fails or misbehaves.
  */
-export async function explainFinding(env: Pick<Env, "AI" | "MODEL" | "AI_GATEWAY">, f: FindingToExplain): Promise<{ text: string; source: "llm" | "template" }> {
+export async function explainFinding(env: AiEnv, f: FindingToExplain): Promise<{ text: string; source: "llm" | "template" }> {
   const reference = PLAYBOOK[f.id];
   const prompt = JSON.stringify(
     {

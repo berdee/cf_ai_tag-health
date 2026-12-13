@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { type BudgetDecision, neuronBudget } from "../shared/neurons";
 import { type CapBucket, HOUR_MS, dailyCap, rollingWindow } from "../shared/rate-limit";
 
 /**
@@ -16,6 +17,7 @@ export class AuditQuota extends DurableObject<Env> {
       );
       ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS client_audits (client TEXT NOT NULL, t INTEGER NOT NULL)");
       ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS client_audits_client_t ON client_audits (client, t)");
+      ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS ai_usage (day TEXT PRIMARY KEY, neurons REAL NOT NULL)");
       ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS client_chats (client TEXT NOT NULL, t INTEGER NOT NULL)");
       ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS client_chats_client_t ON client_chats (client, t)");
     });
@@ -40,6 +42,25 @@ export class AuditQuota extends DurableObject<Env> {
     );
     this.ctx.storage.sql.exec("DELETE FROM daily_usage WHERE day < date(?, '-30 days')", day);
     return decision;
+  }
+
+  /** Whether today's Workers AI budget (estimated neurons, all sites and steps) has room for another call. */
+  aiBudget(budget: number): BudgetDecision {
+    const day = new Date().toISOString().slice(0, 10);
+    const row = this.ctx.storage.sql.exec<{ neurons: number }>("SELECT neurons FROM ai_usage WHERE day = ?", day).toArray()[0];
+    return neuronBudget(row?.neurons ?? 0, budget);
+  }
+
+  /** Adds one call's estimated neurons to today's total. */
+  recordNeurons(neurons: number) {
+    if (!(neurons > 0)) return;
+    const day = new Date().toISOString().slice(0, 10);
+    this.ctx.storage.sql.exec(
+      "INSERT INTO ai_usage (day, neurons) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET neurons = neurons + excluded.neurons",
+      day,
+      neurons
+    );
+    this.ctx.storage.sql.exec("DELETE FROM ai_usage WHERE day < date(?, '-30 days')", day);
   }
 
   /** Atomically takes one audit from this client's rolling hourly budget. */

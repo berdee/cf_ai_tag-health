@@ -613,7 +613,7 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
 
     const caller = this.currentCaller();
     if (caller.kind === "user") {
-      const limit = Number(this.env.CHAT_MESSAGES_PER_IP_PER_HOUR ?? "30");
+      const limit = Number(this.env.CHAT_MESSAGES_PER_IP_PER_HOUR ?? "20");
       const budget = await this.env.AUDIT_QUOTA.getByName("global").consumeChat(caller.client, limit);
       if (!budget.allowed) {
         return textResponse(

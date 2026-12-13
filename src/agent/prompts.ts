@@ -58,7 +58,7 @@ You cannot apply fixes. To get a fix with an Approve button, the user types \`fi
 
 /** Shown instead of an empty reply when the chat model call fails. */
 export function chatUnavailableText(error: string): string {
-  const quota = /neurons|allocation|rate.?limit|429/i.test(error);
+  const quota = /neurons|allocation|budget|rate.?limit|429/i.test(error);
   return [
     quota ? "**The AI model is over its daily Workers AI quota right now**, so I can't write an answer." : "**The AI model did not answer** (Workers AI error), so I can't write an answer.",
     "The findings, their explanations and the fix order are still in the Findings panel; `fix <id>` and Audit still work."
