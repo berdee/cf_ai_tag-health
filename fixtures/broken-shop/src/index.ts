@@ -104,15 +104,10 @@ export default {
         return js(SHOP_TAGS_JS);
 
       // Zaraz-style custom init path. Real Zaraz defaults to /cdn-cgi/zaraz/i.js,
-      // but /cdn-cgi/* is reserved by Cloudflare's edge, so the fixture uses a
-      // custom path (Zaraz supports one). See README "ZR-1 and /cdn-cgi".
+      // but requests to /cdn-cgi/* on workers.dev never reach a Worker (verified
+      // after deploy), so the fixture uses a custom path, which Zaraz supports.
       case "/zr/i.js":
         return flags.zaraz_404 ? new Response("Not found", { status: 404 }) : js(ZARAZ_JS);
-      // Probe: if this header shows up in production, the Worker can serve /cdn-cgi/*.
-      case "/cdn-cgi/zaraz/i.js":
-        return new Response("// served by the fixture Worker\n", {
-          headers: { "content-type": "text/javascript", "x-fixture-probe": "worker" }
-        });
 
       // Google tag gateway simulation.
       case "/gtag-gw/gtag/js":

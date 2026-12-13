@@ -42,7 +42,12 @@ export const pf1: Check = (ev) => {
         title: `Layout shift while the consent banner shows (CLS ${cls.value})`,
         expected: `CLS ≤ ${CLS_THRESHOLD} while the banner is shown (reserve its space or overlay it)`,
         actual: `CLS ${cls.value} from ${cls.window.length} shift(s); shifted: ${[...new Set(cls.window.flatMap((s) => s.sources))].join(", ") || "unknown"}`,
-        evidence: { cls: cls.value, threshold: CLS_THRESHOLD, shifts: cls.window.map((s) => ({ t: s.t, value: Math.round(s.value * 1000) / 1000, sources: s.sources })) }
+        evidence: {
+          cls: cls.value,
+          threshold: CLS_THRESHOLD,
+          shifts: cls.window.map((s) => ({ t: s.t, value: Math.round(s.value * 1000) / 1000, sources: s.sources })),
+          banner: run.banner ? { ...run.banner } : null
+        }
       }
     ]
   };

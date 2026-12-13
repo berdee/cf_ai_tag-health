@@ -1,4 +1,7 @@
 import type { CheckResult, Finding, Severity } from "../checks";
+import type { FixProposal } from "../checks/fixes";
+import type { FixRecord, FixStatus } from "../shared/approval";
+import type { AuditSnapshot } from "../shared/audit-diff";
 import { type AuditEvidence, DEFAULT_SITE_CONFIG, type SiteConfig } from "../shared/evidence";
 
 const SCHEMA = [
@@ -282,6 +285,108 @@ export class SiteDb {
       id
     );
     return summary;
+  }
+
+  /** Open findings plus findings resolved since `since` (ms), for get_findings(since). */
+  findingsSince(since: number): FindingRow[] {
+    return this.sql
+      .exec<FindingRow>(
+        `SELECT id, subject, severity, title, expected, actual, evidence_json, status, first_seen, last_seen, last_audit_id,
+           explanation_md, explanation_source
+         FROM findings WHERE status = 'open' OR last_seen >= ? ORDER BY status, id`,
+        since
+      )
+      .toArray();
+  }
+
+  isOpen(findingKey: string): boolean {
+    return this.openFindings().some((f) => key(f) === findingKey);
+  }
+
+  completedAudits(limit = 20): AuditRow[] {
+    return this.sql
+      .exec<AuditRow>(
+        `SELECT id, host, target, trigger, status, started_at, finished_at, summary_json, error FROM audits
+         WHERE status = 'complete' ORDER BY started_at DESC LIMIT ?`,
+        limit
+      )
+      .toArray();
+  }
+
+  /** Completed audits as diff snapshots, oldest first. */
+  snapshots(limit = 60): AuditSnapshot[] {
+    const audits = this.completedAudits(limit).reverse();
+    const failing = new Map<string, string[]>();
+    for (const row of this.sql
+      .exec<{ audit_id: string; finding_id: string; subject: string }>(
+        "SELECT audit_id, finding_id, subject FROM finding_observations WHERE passed = 0"
+      )
+      .toArray()) {
+      failing.set(row.audit_id, [...(failing.get(row.audit_id) ?? []), key({ id: row.finding_id, subject: row.subject })]);
+    }
+    return audits.map((a) => ({
+      id: a.id,
+      finishedAt: a.finished_at ?? a.started_at,
+      checksRun: a.summary_json ? (JSON.parse(a.summary_json) as AuditSummary).checksRun : [],
+      failing: failing.get(a.id) ?? []
+    }));
+  }
+
+  watch(host: string): { cron: string | null; webhook: string | null } {
+    const row = this.sql
+      .exec<{ watch_cron: string | null; webhook_url: string | null }>("SELECT watch_cron, webhook_url FROM sites WHERE host = ?", host)
+      .toArray()[0];
+    return { cron: row?.watch_cron ?? null, webhook: row?.webhook_url ?? null };
+  }
+
+  setWatch(host: string, url: string, cron: string | null, webhook: string | null) {
+    this.upsertSite(host, url);
+    this.sql.exec("UPDATE sites SET watch_cron = ?, webhook_url = ? WHERE host = ?", cron, webhook, host);
+  }
+
+  insertFix(id: string, host: string, f: { id: string; subject: string }, proposal: FixProposal) {
+    this.sql.exec(
+      `INSERT INTO fixes (id, host, finding_id, subject, kind, patch_json, rationale_md, status, proposed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'proposed', ?)`,
+      id, host, f.id, f.subject, proposal.kind, JSON.stringify(proposal), proposal.steps, Date.now()
+    );
+  }
+
+  fix(id: string): (FixRecord & { proposal: FixProposal; verifyAuditId: string | null }) | null {
+    const row = this.sql
+      .exec<{ id: string; finding_id: string; subject: string; status: FixStatus; patch_json: string; proposed_at: number; verify_audit_id: string | null }>(
+        "SELECT id, finding_id, subject, status, patch_json, proposed_at, verify_audit_id FROM fixes WHERE id = ?",
+        id
+      )
+      .toArray()[0];
+    if (!row) return null;
+    const proposal = JSON.parse(row.patch_json) as FixProposal;
+    return {
+      id: row.id,
+      findingKey: key({ id: row.finding_id, subject: row.subject }),
+      status: row.status,
+      applyable: proposal.applyable,
+      proposedAt: row.proposed_at,
+      proposal,
+      verifyAuditId: row.verify_audit_id
+    };
+  }
+
+  fixVerifiedBy(auditId: string): string | null {
+    return this.sql.exec<{ id: string }>("SELECT id FROM fixes WHERE verify_audit_id = ?", auditId).toArray()[0]?.id ?? null;
+  }
+
+  setFixStatus(id: string, status: FixStatus, verifyAuditId?: string) {
+    const now = Date.now();
+    this.sql.exec(
+      `UPDATE fixes SET status = ?,
+         approved_at = CASE WHEN ? = 'applied' THEN ? ELSE approved_at END,
+         applied_at = CASE WHEN ? = 'applied' THEN ? ELSE applied_at END,
+         verified_at = CASE WHEN ? IN ('verified', 'failed') THEN ? ELSE verified_at END,
+         verify_audit_id = COALESCE(?, verify_audit_id)
+       WHERE id = ?`,
+      status, status, now, status, now, status, now, verifyAuditId ?? null, id
+    );
   }
 
   openFindings(): FindingRow[] {

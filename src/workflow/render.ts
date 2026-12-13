@@ -1,6 +1,7 @@
 import puppeteer, { type BrowserContext, type HTTPRequest, type Page } from "@cloudflare/puppeteer";
 import {
   type AuditEvidence,
+  type BannerInfo,
   type DataLayerEvent,
   EVIDENCE_VERSION,
   type LayoutShift,
@@ -182,6 +183,32 @@ async function readInstrumentation(page: Page) {
   }
 }
 
+/**
+ * The banner container around the (unclicked) accept button: its selector
+ * and height feed PF-1's fix proposal.
+ */
+async function readBanner(page: Page): Promise<BannerInfo | null> {
+  try {
+    return await page.evaluate((selectors: string) => {
+      const button = document.querySelector(selectors);
+      if (!button) return null;
+      // Start above the button: its own id often contains "consent" too.
+      const el =
+        button.parentElement?.closest('[role="dialog"],[aria-modal="true"],[id*="consent" i],[class*="consent" i],[id*="cookie" i],[class*="cookie" i]') ??
+        button.parentElement;
+      if (!el) return null;
+      const selector = el.id
+        ? `#${CSS.escape(el.id)}`
+        : el.classList.length
+          ? `${el.tagName.toLowerCase()}.${[...el.classList].map((c) => CSS.escape(c)).join(".")}`
+          : el.tagName.toLowerCase();
+      return { selector, height: Math.round(el.getBoundingClientRect().height), position: getComputedStyle(el).position };
+    }, ACCEPT_SELECTORS.join(","));
+  } catch {
+    return null;
+  }
+}
+
 /** Navigates and records one run on an instrumented page. */
 async function recordRun(
   page: Page,
@@ -217,6 +244,7 @@ async function recordRun(
   await settle(page);
 
   const instrumented = await readInstrumentation(page);
+  const banner = clickConsent ? null : await readBanner(page);
   const { requests, errors, truncated } = recorder.take();
   return {
     label,
@@ -224,6 +252,7 @@ async function recordRun(
     finalUrl: page.url(),
     consentClickedAt,
     consentSelector,
+    banner,
     requests,
     dataLayer: instrumented.dataLayer.slice(0, 200),
     layoutShifts: instrumented.shifts.slice(0, 100),

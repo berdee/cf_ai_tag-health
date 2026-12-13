@@ -40,6 +40,13 @@ export interface DataLayerEvent {
   args: Json[];
 }
 
+/** The consent banner as rendered in the no-consent run (PF-1 fix proposal). */
+export interface BannerInfo {
+  selector: string;
+  height: number;
+  position: string;
+}
+
 export interface LayoutShift {
   t: number;
   value: number;
@@ -53,6 +60,8 @@ export interface RunEvidence {
   /** Worker clock ms (since navigation) at which the consent button was clicked. */
   consentClickedAt: number | null;
   consentSelector: string | null;
+  /** Banner container around the accept button (no-consent run); absent in older recordings. */
+  banner?: BannerInfo | null;
   requests: RecordedRequest[];
   dataLayer: DataLayerEvent[];
   layoutShifts: LayoutShift[];
@@ -86,6 +95,8 @@ export interface SiteConfig {
   zarazPath: string;
   /** Page that fires test ecommerce events after consent (PL-3); null = only what the audited page sends. */
   ecommercePath: string | null;
+  /** "advanced": cookieless Google pings (gcs=G100) are allowed before consent; "basic": nothing Google before consent. */
+  consentMode: "advanced" | "basic";
 }
 
 export const DEFAULT_SITE_CONFIG: SiteConfig = {
@@ -93,7 +104,8 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   gatewaySetUpTag: null,
   zaraz: "auto",
   zarazPath: "/cdn-cgi/zaraz/i.js",
-  ecommercePath: null
+  ecommercePath: null,
+  consentMode: "advanced"
 };
 
 export interface AuditEvidence {

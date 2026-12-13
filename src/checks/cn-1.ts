@@ -22,8 +22,11 @@ function isDeniedConsentModePing(r: RecordedRequest): boolean {
 export const cn1: Check = (evidence) => {
   const run = evidence.runs.noConsent;
   const collect = run.requests.filter((r) => r.vendor && r.vendorKind === "collect" && !r.firstParty);
-  const allowedPings = collect.filter(isDeniedConsentModePing);
-  const leaks = collect.filter((r) => !isDeniedConsentModePing(r));
+  // Older recordings predate consentMode; they were all collected as "advanced".
+  const advanced = (evidence.config.consentMode ?? "advanced") === "advanced";
+  const allowed = (r: RecordedRequest) => advanced && isDeniedConsentModePing(r);
+  const allowedPings = collect.filter(allowed);
+  const leaks = collect.filter((r) => !allowed(r));
 
   const byVendor = new Map<string, RecordedRequest[]>();
   for (const r of leaks) byVendor.set(r.vendor!, [...(byVendor.get(r.vendor!) ?? []), r]);
@@ -40,6 +43,7 @@ export const cn1: Check = (evidence) => {
       page: run.url,
       requests: requests.slice(0, 10).map((r) => ({ t: r.t, method: r.method, type: r.resourceType, url: r.url })),
       total: requests.length,
+      consentMode: advanced ? "advanced" : "basic",
       allowedConsentModePings: allowedPings.length
     }
   }));

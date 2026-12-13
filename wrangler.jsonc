@@ -20,6 +20,10 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/agents/*", "/api/*", "/mcp"]
   },
+  // apply_fix and "Reset demo" call the fixture's admin API through a service
+  // binding: a plain fetch between two workers.dev Workers on the same account
+  // fails with error 1042.
+  "services": [{ "binding": "FIXTURE", "service": "cf-ai-tag-health-broken-shop" }],
   "durable_objects": {
     "bindings": [
       { "name": "SiteAgent", "class_name": "SiteAgent" },
@@ -31,11 +35,15 @@
     { "tag": "v2", "new_sqlite_classes": ["AuditQuota"] }
   ],
   "vars": {
-    // Replace <subdomain> with your workers.dev subdomain before deploying.
-    "FIXTURE_ORIGIN": "https://cf-ai-tag-health-broken-shop.<subdomain>.workers.dev",
+    // Replace berduginalex with your workers.dev subdomain before deploying.
+    "FIXTURE_ORIGIN": "https://cf-ai-tag-health-broken-shop.berduginalex.workers.dev",
     "AUDIT_COOLDOWN_SECONDS": "120",
     "DAILY_AUDIT_CAP": "50",
-    "ALLOW_PRIVATE_TARGETS": "false"
+    "ALLOW_PRIVATE_TARGETS": "false",
+    // Per client IP, across all sites (demo shop included); scout and fix verification are exempt.
+    "AUDITS_PER_IP_PER_HOUR": "10"
   }
-  // Secrets (wrangler secret put): FIXTURE_ADMIN_TOKEN (used from M4)
+  // Secrets (wrangler secret put):
+  //   AUDIT_ACCESS_TOKEN  - needed to audit any site other than the demo shop (UI, API, MCP)
+  //   FIXTURE_ADMIN_TOKEN - same value as the fixture's; used by apply_fix and "Reset demo"
 }

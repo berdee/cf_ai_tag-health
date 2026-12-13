@@ -10,6 +10,7 @@ export function mergeSiteConfig(base: SiteConfig, patch: Partial<SiteConfig>): C
   if (next.gatewayPath !== null && !PATH.test(next.gatewayPath)) return { ok: false, error: "gatewayPath must start with /" };
   if (!PATH.test(next.zarazPath)) return { ok: false, error: "zarazPath must start with /" };
   if (next.ecommercePath !== null && !PATH.test(next.ecommercePath)) return { ok: false, error: "ecommercePath must start with /" };
+  if (!["advanced", "basic"].includes(next.consentMode)) return { ok: false, error: "consentMode must be advanced or basic" };
   if (!["auto", "on", "off"].includes(next.zaraz)) return { ok: false, error: "zaraz must be auto, on or off" };
   if (next.gatewaySetUpTag !== null && typeof next.gatewaySetUpTag !== "boolean") {
     return { ok: false, error: "gatewaySetUpTag must be true, false or null" };
@@ -21,7 +22,8 @@ export function mergeSiteConfig(base: SiteConfig, patch: Partial<SiteConfig>): C
       gatewaySetUpTag: next.gatewaySetUpTag,
       zaraz: next.zaraz,
       zarazPath: next.zarazPath,
-      ecommercePath: next.ecommercePath || null
+      ecommercePath: next.ecommercePath || null,
+      consentMode: next.consentMode
     }
   };
 }

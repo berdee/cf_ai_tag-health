@@ -2,7 +2,7 @@
 
 A self-healing monitor for your measurement pipeline: it checks that Google tag gateway, Zaraz, consent and vendor payloads actually work, explains what broke, proposes a fix you approve, and re-checks that the fix worked.
 
-> Work in progress (milestone M2: all checks GW-1 … PF-1 plus LLM explanations). See [SPEC.md](./SPEC.md).
+> Work in progress (milestone M4: checks GW-1 … PF-1, LLM explanations, remote MCP server, daily scout, approved fix loop for PF-1). See [SPEC.md](./SPEC.md).
 
 ## How an audit works
 
@@ -13,7 +13,8 @@ The app root is a site-less chat. `audit <url>` there (or on any site page) open
 3. **`payload_checks`**: deterministic checks (`src/checks/`) turn the evidence into findings with expected vs actual and evidence.
 4. **`score_and_store`**: findings are opened/resolved in the site's SQLite. Pass/fail is final here.
 5. **`llm_report`**: Llama 3.3 writes *What broke / Why it matters / Fix* for each new or changed finding, grounded in a fixed per-check fix playbook (`src/checks/playbook.ts`). The text is stored only in `explanation_md`; output that contradicts the verdict is discarded and replaced by the playbook text.
-6. The report (table + explanations) is posted to the chat. Follow-up questions are answered with the stored findings in the system prompt; the chat's tools are read-only apart from starting a new audit, so the LLM cannot pass, dismiss or resolve a finding.
+6. The report (table + explanations) is posted to the chat. Each explanation is labelled with its source: *written by Llama 3.3* or *from the fix guide* (when the LLM was unavailable or its text was rejected). Every skipped check is listed under *Not checked* with the reason.
+   Follow-up questions are answered with the stored findings in the system prompt; the chat's tools are read-only apart from starting a new audit, so the LLM cannot pass, dismiss, resolve or apply anything.
 
 ## Checks
 
@@ -45,6 +46,68 @@ Each site has settings (Findings panel → *Site settings*, `configureSite` RPC,
 | `zaraz` | `auto` | `on` |
 | `zarazPath` | `/cdn-cgi/zaraz/i.js` | `/zr/i.js` |
 | `ecommercePath` | none | `/checkout?test=purchase` |
+| `consentMode` | `advanced` (cookieless `G100` pings allowed before consent) | `advanced`; `basic` means nothing from Google before consent |
+
+## Daily scout
+
+**Daily scout** in the Findings panel, `watch_site` over MCP, or `POST /agents/site-agent/<host>/api/scout` (run now). The agent schedules itself with `this.schedule("0 6 * * *", "scout")`. Each run re-audits the site, diffs it against the audit history (`src/shared/audit-diff.ts`) and posts a **Scout report** to the chat:
+
+- **New**: failing now, never failed before.
+- **Regressed**: failing now, passed the last time its check ran.
+- **Resolved**: failed before, passes now. A check that was skipped this time never counts as resolved (it is listed as *not checked*).
+
+With the access token, `watch_site` can also take an `https://` webhook that receives the diff as JSON.
+
+## Fix loop (PF-1)
+
+1. `fix PF-1` in chat (or **Propose fix** on the finding) returns a CSS snippet built from the banner measured in the no-consent run: it overlays the banner with `position: fixed` and reserves its height with `body:has(<banner>) { padding-bottom: … }`.
+2. On the demo shop the proposal comes with an **Approve / Reject** card. The LLM has no apply tool: the card is streamed by deterministic code and only the user's click changes it.
+3. On Approve, `gateApplyFix` (`src/shared/approval.ts`) checks that the approval is for this exact proposal, that it is still `proposed`, applyable, under 24 h old and that PF-1 is still open. Then the agent calls the fixture's `POST /__admin/fix` (through the `FIXTURE` service binding), re-audits, and marks the fix **verified** only if the deterministic PF-1 check passes.
+4. **Reset demo** puts every bug back.
+
+Other findings get guidance from the fix guide (`proposal_only`).
+
+## Access and rate limits
+
+- Without a token, anyone can audit the **demo shop** only. Other sites, site settings and scout webhooks need `AUDIT_ACCESS_TOKEN` (a `wrangler secret`): enter it under *Access token* in the UI (stored in the browser, sent as `?token=` on the WebSocket) or send `Authorization: Bearer <token>` to `/mcp`.
+- Every visitor gets `AUDITS_PER_IP_PER_HOUR` audits (default 10, rolling hour) across all sites, the demo shop included, token or not. IPs are stored only as truncated SHA-256 hashes. Scout and fix-verification audits are exempt.
+- The Worker sets the identity headers itself and drops any client-sent copies.
+
+## Remote MCP server
+
+`https://<your-app>/mcp` (Streamable HTTP, stateless) exposes the same `SiteAgent`s:
+
+| Tool | Writes? | Does |
+|---|---|---|
+| `audit_site(url, gateway_path?, consent_mode?)` | yes | starts an audit (same access + rate limits) |
+| `get_findings(url, since?)` | no | latest audit + findings JSON |
+| `explain_finding(url, finding_id)` | no | evidence, verdict, explanation and its source |
+| `compare_audits(url, a?, b?)` | no | new / regressed / resolved between two audits (default: last two) |
+| `watch_site(url, schedule, webhook?)` | yes | daily scout on/off |
+| `propose_fix(url, finding_id)` | no | fix proposal (CSS for PF-1, guidance otherwise); never applies it |
+
+Connect from Claude Code:
+
+```sh
+claude mcp add --transport http tag-health https://cf-ai-tag-health.<subdomain>.workers.dev/mcp \
+  --header "Authorization: Bearer <AUDIT_ACCESS_TOKEN>"
+```
+
+or in a project's `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "tag-health": {
+      "type": "http",
+      "url": "https://cf-ai-tag-health.<subdomain>.workers.dev/mcp",
+      "headers": { "Authorization": "Bearer ${TAG_HEALTH_TOKEN}" }
+    }
+  }
+}
+```
+
+Without the header the tools still work, but `audit_site` is limited to the demo shop.
 
 ## Run locally
 
@@ -64,7 +127,7 @@ Tests:
 
 ```sh
 npm test               # unit tests: checks run on recorded evidence, no browser
-npm run test:e2e       # clean mode: every check runs, zero findings; broken mode: exactly one finding per bug, all explained
+npm run test:e2e       # clean / broken mode, the PF-1 fix loop (reject + approve) and an MCP smoke test
 npm run record:evidence  # re-record test/fixtures/evidence/{broken,clean}.json
 ```
 
@@ -79,7 +142,7 @@ A small shop Worker with one deliberate bug per check (GW-1 … PF-1), each behi
 | `POST /__admin/fix` `{"fix":"reserve_banner_space"}` | Bearer | applies the one wired fix (PF-1) |
 | `POST /__admin/flags` `{"<flag>":bool}` | Bearer | toggle single bugs |
 
-**ZR-1 and `/cdn-cgi`:** real Zaraz loads from `/cdn-cgi/zaraz/i.js`, but `/cdn-cgi/*` is a Cloudflare-reserved path, so the fixture serves its Zaraz-style loader from a custom path (`/zr/i.js`, which Zaraz supports) and ZR-1 breaks that path. The fixture also answers `/cdn-cgi/zaraz/i.js` with an `x-fixture-probe: worker` header so the behaviour on workers.dev can be checked after deploy.
+**ZR-1 and `/cdn-cgi`:** real Zaraz loads from `/cdn-cgi/zaraz/i.js`, but on workers.dev requests to `/cdn-cgi/*` never reach the Worker (checked on the deployed fixture: its probe header never came back), so the fixture serves its Zaraz-style loader from a custom path (`/zr/i.js`, which Zaraz supports) and ZR-1's path is a per-site setting.
 
 ## Deploy
 
@@ -90,6 +153,13 @@ cd fixtures/broken-shop
 npx wrangler deploy --config ./wrangler.jsonc
 npx wrangler secret put FIXTURE_ADMIN_TOKEN --config ./wrangler.jsonc
 cd ../..
+```
+
+The agent needs the same `FIXTURE_ADMIN_TOKEN` (to apply the PF-1 fix and reset the demo) and its own `AUDIT_ACCESS_TOKEN`:
+
+```sh
+npx wrangler secret put FIXTURE_ADMIN_TOKEN
+npx wrangler secret put AUDIT_ACCESS_TOKEN
 ```
 
 Then set `FIXTURE_ORIGIN` in `wrangler.jsonc` to the fixture's workers.dev URL and deploy the agent (the fixture's URL decides which site gets the fixture's settings by default):
@@ -117,6 +187,7 @@ Exact versions (no `^`/`~`), because the Agents SDK moves fast:
 |---|---|
 | `agents` | 0.36.0 |
 | `@cloudflare/ai-chat` | 0.12.6 |
+| `@modelcontextprotocol/server` | 2.4.0 (the exact peer of `agents` 0.36.0) |
 | `ai` | 7.1.5 |
 | `@ai-sdk/provider` | 4.0.40 |
 | `@ai-sdk/react` | 4.0.201 |

@@ -52,4 +52,6 @@ Tools:
 - audit_site starts a new audit (results are posted to the chat about a minute later). Never invent results while it runs.
 - explain_finding returns the full evidence of one finding by its id (for example "CN-1:meta" or "GW-2").
 - get_findings re-reads the open findings.
-Users can also type \`audit https://their-site.com\` to start an audit directly (write it in backticks).`;
+- propose_fix returns the concrete fix for one finding (read-only; it changes nothing).
+Users can also type \`audit https://their-site.com\` to start an audit directly (write it in backticks).
+You cannot apply fixes. To get a fix with an Approve button, the user types \`fix <id>\` (for example \`fix PF-1\`) or presses Propose fix on the finding.`;

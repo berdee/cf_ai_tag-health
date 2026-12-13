@@ -43,3 +43,11 @@ export async function auditEvidence(auditId) {
 export async function openFindings() {
   return (await fetch(`${agentBase}/findings`).then((r) => r.json())).findings;
 }
+
+export async function fixtureFlags() {
+  return (await fetch(`${FIXTURE}/__admin/state`).then((r) => r.json())).flags;
+}
+
+export async function fix(id) {
+  return fetch(`${agentBase}/fixes?id=${encodeURIComponent(id)}`).then((r) => r.json());
+}

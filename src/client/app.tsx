@@ -16,6 +16,16 @@ const SEVERITY_STYLE: Record<string, string> = {
   info: "bg-stone-400 text-white"
 };
 
+const TOKEN_KEY = "tag-health-token";
+
+function readToken(): string {
+  try {
+    return localStorage.getItem(TOKEN_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
 function readSiteFromUrl(): string | null {
   return siteKey(new URLSearchParams(location.search).get("site") ?? "");
 }
@@ -28,6 +38,7 @@ export default function App() {
   // should be sent once the target site's agent is connected.
   const [pending, setPending] = useState<string | null>(null);
   const [fixture, setFixture] = useState<{ fixtureOrigin: string; fixtureHost: string } | null>(null);
+  const [token, setToken] = useState(readToken);
 
   useEffect(() => {
     fetch("/api/config")
@@ -62,21 +73,25 @@ export default function App() {
             Is your measurement actually working? Checks are deterministic; the AI only explains.
           </p>
         </div>
-        <form onSubmit={switchSite} className="flex gap-2">
-          <input
-            value={draftSite}
-            onChange={(e) => setDraftSite(e.target.value)}
-            placeholder="shop.example.com"
-            aria-label="Site"
-            className="w-64 rounded-md border border-stone-300 bg-white px-2 py-1 text-sm dark:border-stone-700 dark:bg-stone-900"
-          />
-          <button className="rounded-md border border-stone-300 px-3 py-1 text-sm dark:border-stone-700">Open</button>
-        </form>
+        <div className="flex flex-wrap items-center gap-2">
+          <AccessToken token={token} onChange={setToken} />
+          <form onSubmit={switchSite} className="flex gap-2">
+            <input
+              value={draftSite}
+              onChange={(e) => setDraftSite(e.target.value)}
+              placeholder="shop.example.com"
+              aria-label="Site"
+              className="w-64 rounded-md border border-stone-300 bg-white px-2 py-1 text-sm dark:border-stone-700 dark:bg-stone-900"
+            />
+            <button className="rounded-md border border-stone-300 px-3 py-1 text-sm dark:border-stone-700">Open</button>
+          </form>
+        </div>
       </header>
-      {/* Remount per site so each SiteAgent instance gets its own connection. */}
+      {/* Remount per site (and token) so each SiteAgent connection carries the right identity. */}
       <Workspace
-        key={site}
+        key={`${site}|${token}`}
         site={site}
+        token={token}
         fixture={fixture}
         pending={pending}
         onPendingSent={() => setPending(null)}
@@ -86,23 +101,70 @@ export default function App() {
   );
 }
 
+/** Optional access token: needed to audit sites other than the demo shop. Sent as ?token= on the WebSocket. */
+function AccessToken({ token, onChange }: { token: string; onChange: (token: string) => void }) {
+  const [draft, setDraft] = useState(token);
+  const [status, setStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetch("/api/whoami", token ? { headers: { authorization: `Bearer ${token}` } } : undefined)
+      .then((r) => r.json() as Promise<{ principal: "token" | "anon" }>)
+      .then((w) => setStatus(w.principal === "token" ? "✓ token" : token ? "✗ invalid token" : "demo shop only"))
+      .catch(() => setStatus(null));
+  }, [token]);
+
+  function save(e: FormEvent) {
+    e.preventDefault();
+    try {
+      if (draft) localStorage.setItem(TOKEN_KEY, draft);
+      else localStorage.removeItem(TOKEN_KEY);
+    } catch {
+      // storage blocked: the token still applies to this tab
+    }
+    onChange(draft);
+  }
+
+  return (
+    <form onSubmit={save} className="flex items-center gap-2 text-xs">
+      <input
+        type="password"
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        placeholder="Access token (optional)"
+        aria-label="Access token"
+        className="w-44 rounded-md border border-stone-300 bg-white px-2 py-1 dark:border-stone-700 dark:bg-stone-900"
+      />
+      <button className="rounded-md border border-stone-300 px-2 py-1 dark:border-stone-700">Use</button>
+      {status && <span className="text-stone-500">{status}</span>}
+    </form>
+  );
+}
+
 function Workspace({
   site,
+  token,
   fixture,
   pending,
   onPendingSent,
   onOtherSite
 }: {
   site: string;
+  token: string;
   fixture: { fixtureOrigin: string; fixtureHost: string } | null;
   pending: string | null;
   onPendingSent: () => void;
   onOtherSite: (site: string, message: string) => void;
 }) {
   const [state, setState] = useState<SiteState | undefined>();
-  const agent = useAgent<SiteAgent, SiteState>({ agent: "SiteAgent", name: site, onStateUpdate: setState });
+  const agent = useAgent<SiteAgent, SiteState>({
+    agent: "SiteAgent",
+    name: site,
+    query: token ? { token } : undefined,
+    onStateUpdate: setState
+  });
   const chat = useAgentChat({ agent });
   const [auditError, setAuditError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (!pending) return;
@@ -122,6 +184,26 @@ function Workspace({
     setAuditError(null);
     const result = await agent.call("startAudit", []);
     if (!result.ok) setAuditError(result.error);
+  }
+
+  async function toggleWatch(on: boolean) {
+    setAuditError(null);
+    const result = await agent.call("setWatch", [on ? "daily" : "off"]);
+    if (!result.ok) setAuditError(result.error);
+    else setNotice(on ? `Daily scout on; next run ${result.nextRun ? new Date(result.nextRun).toLocaleString() : "tomorrow"}.` : "Daily scout off.");
+  }
+
+  async function runScoutNow() {
+    setAuditError(null);
+    const result = await agent.call("runScoutNow", []);
+    if (!result.ok) setAuditError(result.error);
+  }
+
+  async function resetDemo() {
+    setAuditError(null);
+    const result = await agent.call("resetDemo", []);
+    if (!result.ok) setAuditError(result.error ?? "Reset failed");
+    else setNotice("Demo shop reset: every bug is back. Press Audit to see them.");
   }
 
   const running = state?.audit?.status === "running";
@@ -167,9 +249,28 @@ function Workspace({
           </button>
         </div>
         {auditError && <p className="rounded-md bg-red-50 p-2 text-xs text-red-800 dark:bg-red-950/40 dark:text-red-200">{auditError}</p>}
+        {notice && <p className="rounded-md bg-stone-100 p-2 text-xs text-stone-700 dark:bg-stone-900 dark:text-stone-300">{notice}</p>}
         <AuditStatus state={state} />
+        {state && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+            <label className="flex items-center gap-1">
+              <input type="checkbox" checked={state.watch.schedule === "daily"} onChange={(e) => toggleWatch(e.target.checked)} />
+              Daily scout (06:00 UTC)
+            </label>
+            <button onClick={runScoutNow} disabled={running} className="underline disabled:opacity-50">
+              Run scout now
+            </button>
+            {state.isFixture && (
+              <button onClick={resetDemo} className="underline">
+                Reset demo
+              </button>
+            )}
+          </div>
+        )}
         {state && <SiteSettings config={state.config} onSave={(patch) => agent.call("configureSite", [patch])} />}
-        {state?.findings.map((f) => <FindingCard key={f.key} finding={f} />)}
+        {state?.findings.map((f) => (
+          <FindingCard key={f.key} finding={f} onProposeFix={() => chat.sendMessage({ text: `fix ${f.key}` })} />
+        ))}
         {state?.audit?.status === "complete" && state.findings.length === 0 && (
           <p className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
             ✅ No open findings.
@@ -202,10 +303,23 @@ function AuditStatus({ state }: { state: SiteState | undefined }) {
   }
   const s = audit.summary;
   return (
-    <p className="text-xs text-stone-500">
-      Last audit {when} via {audit.trigger} · checks {s?.checksRun.join(", ") || "none"}
-      {s?.checksSkipped.length ? ` · skipped ${s.checksSkipped.map((c) => c.id).join(", ")}` : ""}
-    </p>
+    <div className="space-y-1 text-xs text-stone-500">
+      <p>
+        Last audit {when} via {audit.trigger} · checks run: {s?.checksRun.join(", ") || "none"}
+      </p>
+      {s?.checksSkipped.length ? (
+        <details>
+          <summary className="cursor-pointer">Not checked: {s.checksSkipped.map((c) => c.id).join(", ")}</summary>
+          <ul className="mt-1 list-disc space-y-0.5 pl-4">
+            {s.checksSkipped.map((c) => (
+              <li key={c.id}>
+                <span className="font-mono">{c.id}</span>: {c.reason}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </div>
   );
 }
 
@@ -229,7 +343,7 @@ function SiteSettings({
 
   return (
     <details className="rounded-lg border border-stone-200 p-3 text-xs dark:border-stone-800">
-      <summary className="cursor-pointer font-semibold">Site settings (which checks apply)</summary>
+      <summary className="cursor-pointer font-semibold">Site settings (which checks apply; changing them needs the token)</summary>
       <form onSubmit={save} className="mt-2 space-y-2">
         <label className="block">
           Tag gateway path (GW-1…3; empty = no gateway)
@@ -259,6 +373,14 @@ function SiteSettings({
           <input className={input} value={draft.zarazPath} onChange={(e) => setDraft({ ...draft, zarazPath: e.target.value })} />
         </label>
         <label className="block">
+          Consent Mode (CN-1)
+          <select className={input} value={draft.consentMode}
+            onChange={(e) => setDraft({ ...draft, consentMode: e.target.value as SiteConfig["consentMode"] })}>
+            <option value="advanced">advanced (cookieless Google pings allowed before consent)</option>
+            <option value="basic">basic (nothing Google before consent)</option>
+          </select>
+        </label>
+        <label className="block">
           Ecommerce test page (PL-3; fires purchase after consent)
           <input className={input} value={draft.ecommercePath ?? ""} placeholder="/checkout?test=purchase"
             onChange={(e) => setDraft({ ...draft, ecommercePath: e.target.value || null })} />
@@ -272,7 +394,12 @@ function SiteSettings({
   );
 }
 
-function FindingCard({ finding: f }: { finding: FindingView }) {
+const SOURCE_LABEL = {
+  llm: "Written by Llama 3.3 from the evidence",
+  template: "From the fix guide (the LLM's text was unavailable or rejected)"
+} as const;
+
+function FindingCard({ finding: f, onProposeFix }: { finding: FindingView; onProposeFix: () => void }) {
   return (
     <details className="rounded-lg border border-stone-200 p-3 text-sm dark:border-stone-800">
       <summary className="cursor-pointer list-none">
@@ -292,12 +419,19 @@ function FindingCard({ finding: f }: { finding: FindingView }) {
       {f.explanation && (
         <div className="mt-2 space-y-1 text-xs">
           <Streamdown>{f.explanation}</Streamdown>
-          <p className="text-[10px] text-stone-400">
-            {f.explanationSource === "llm" ? "Explained by Llama 3.3" : "Standard guidance (LLM unavailable)"} · status
-            from deterministic check
+          <p className="text-[10px] text-stone-500">
+            <span
+              className={`mr-1 rounded px-1 py-0.5 font-semibold ${f.explanationSource === "llm" ? "bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-200" : "bg-stone-200 text-stone-700 dark:bg-stone-800 dark:text-stone-300"}`}
+            >
+              {f.explanationSource === "llm" ? "LLM" : "Fix guide"}
+            </span>
+            {SOURCE_LABEL[f.explanationSource ?? "template"]} · pass/fail from the deterministic check
           </p>
         </div>
       )}
+      <button onClick={onProposeFix} className="mt-2 rounded border border-stone-300 px-2 py-0.5 text-xs dark:border-stone-700">
+        Propose fix
+      </button>
       <dl className="mt-2 space-y-1 text-xs">
         <dt className="font-semibold">Expected</dt>
         <dd>{f.expected}</dd>
