@@ -1,35 +1,43 @@
 import { DurableObject } from "cloudflare:workers";
-import { HOUR_MS, rollingWindow } from "../shared/rate-limit";
+import { type CapBucket, HOUR_MS, dailyCap, rollingWindow } from "../shared/rate-limit";
 
 /**
  * Audit budgets shared by all SiteAgents (one instance, "global"): a daily
- * cap across all sites (the fixture is exempt) and a per-client hourly limit
+ * cap across all sites with a reserve for the demo shop, and a per-client hourly limit
  * across all sites (clients are truncated IP hashes; raw IPs are never stored).
  */
 export class AuditQuota extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
-      ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS usage (day TEXT PRIMARY KEY, count INTEGER NOT NULL)");
+      ctx.storage.sql.exec("DROP TABLE IF EXISTS usage");
+      ctx.storage.sql.exec(
+        "CREATE TABLE IF NOT EXISTS daily_usage (day TEXT NOT NULL, bucket TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (day, bucket))"
+      );
       ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS client_audits (client TEXT NOT NULL, t INTEGER NOT NULL)");
       ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS client_audits_client_t ON client_audits (client, t)");
     });
   }
 
-  /** Atomically takes one audit from today's budget. */
-  consume(cap: number): { allowed: boolean; used: number; cap: number } {
+  /** Atomically takes one audit from today's budget (see dailyCap). */
+  consume(bucket: CapBucket, cap: number, reserve: number): { allowed: true } | { allowed: false; reason: string } {
     const day = new Date().toISOString().slice(0, 10);
-    const row = this.ctx.storage.sql
-      .exec<{ count: number }>("SELECT count FROM usage WHERE day = ?", day)
-      .toArray()[0];
-    const used = row?.count ?? 0;
-    if (used >= cap) return { allowed: false, used, cap };
-    this.ctx.storage.sql.exec(
-      "INSERT INTO usage (day, count) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET count = count + 1",
+    const used = { demo: 0, other: 0 };
+    for (const row of this.ctx.storage.sql.exec<{ bucket: CapBucket; count: number }>(
+      "SELECT bucket, count FROM daily_usage WHERE day = ?",
       day
+    )) {
+      used[row.bucket] = row.count;
+    }
+    const decision = dailyCap(used, bucket, cap, reserve);
+    if (!decision.allowed) return decision;
+    this.ctx.storage.sql.exec(
+      "INSERT INTO daily_usage (day, bucket, count) VALUES (?, ?, 1) ON CONFLICT(day, bucket) DO UPDATE SET count = count + 1",
+      day,
+      bucket
     );
-    this.ctx.storage.sql.exec("DELETE FROM usage WHERE day < date(?, '-30 days')", day);
-    return { allowed: true, used: used + 1, cap };
+    this.ctx.storage.sql.exec("DELETE FROM daily_usage WHERE day < date(?, '-30 days')", day);
+    return decision;
   }
 
   /** Atomically takes one audit from this client's rolling hourly budget. */

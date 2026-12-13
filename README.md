@@ -13,7 +13,7 @@ The app root is a site-less chat. `audit <url>` there (or on any site page) open
 3. **`payload_checks`**: deterministic checks (`src/checks/`) turn the evidence into findings with expected vs actual and evidence.
 4. **`score_and_store`**: findings are opened/resolved in the site's SQLite. Pass/fail is final here.
 5. **`llm_report`**: Llama 3.3 writes *What broke / Why it matters / Fix* for each new or changed finding, grounded in a fixed per-check fix playbook (`src/checks/playbook.ts`). The text is stored only in `explanation_md`; output that contradicts the verdict is discarded and replaced by the playbook text.
-6. The report (table + explanations) is posted to the chat. Each explanation is labelled with its source: *written by Llama 3.3* or *from the fix guide* (when the LLM was unavailable or its text was rejected). Every skipped check is listed under *Not checked* with the reason.
+6. The report (table + explanations) is posted to the chat. Each explanation is labelled with its source: **AI-written · Llama 3.3 70B** or **Fix guide** (when the LLM was unavailable or its text was rejected). Every skipped check is listed under *Not checked* with the reason.
    Follow-up questions are answered with the stored findings in the system prompt; the chat's tools are read-only apart from starting a new audit, so the LLM cannot pass, dismiss, resolve or apply anything.
 
 ## Checks
@@ -62,7 +62,7 @@ With the access token, `watch_site` can also take an `https://` webhook that rec
 
 1. `fix PF-1` in chat (or **Propose fix** on the finding) returns a CSS snippet built from the banner measured in the no-consent run: it overlays the banner with `position: fixed` and reserves its height with `body:has(<banner>) { padding-bottom: … }`.
 2. On the demo shop the proposal comes with an **Approve / Reject** card. The LLM has no apply tool: the card is streamed by deterministic code and only the user's click changes it.
-3. On Approve, `gateApplyFix` (`src/shared/approval.ts`) checks that the approval is for this exact proposal, that it is still `proposed`, applyable, under 24 h old and that PF-1 is still open. Then the agent calls the fixture's `POST /__admin/fix` (through the `FIXTURE` service binding), re-audits, and marks the fix **verified** only if the deterministic PF-1 check passes.
+3. On Approve, `gateApplyFix` (`src/shared/approval.ts`) checks that the approval is for this exact proposal, that it is still `proposed`, applyable, under 24 h old and that PF-1 is still open. Then the agent sends exactly one change to the demo shop it owns (`FIXTURE_ORIGIN`): `POST /__admin/flags {"banner_cls": false}` (`fixtureChangeFor`, through the `FIXTURE` service binding). No other flag and no other site can be changed. It then re-audits, and marks the fix **verified** only if the deterministic PF-1 check passes.
 4. **Reset demo** puts every bug back.
 
 Other findings get guidance from the fix guide (`proposal_only`).
@@ -70,7 +70,8 @@ Other findings get guidance from the fix guide (`proposal_only`).
 ## Access and rate limits
 
 - Without a token, anyone can audit the **demo shop** only. Other sites, site settings and scout webhooks need `AUDIT_ACCESS_TOKEN` (a `wrangler secret`): enter it under *Access token* in the UI (stored in the browser, sent as `?token=` on the WebSocket) or send `Authorization: Bearer <token>` to `/mcp`.
-- Every visitor gets `AUDITS_PER_IP_PER_HOUR` audits (default 10, rolling hour) across all sites, the demo shop included, token or not. IPs are stored only as truncated SHA-256 hashes. Scout and fix-verification audits are exempt.
+- Every visitor gets `AUDITS_PER_IP_PER_HOUR` audits (default 5, rolling hour) across all sites, the demo shop included, token or not. IPs are stored only as truncated SHA-256 hashes. Scout and fix-verification audits are exempt.
+- `DAILY_AUDIT_CAP` (default 50) counts every audit, and `DEMO_DAILY_RESERVE` (default 20) of them are reserved for the demo shop: other sites stop at 30 a day, so token holders can't use up the demo, and the per-IP limit keeps one visitor from using up the reserve.
 - The Worker sets the identity headers itself and drops any client-sent copies.
 
 ## Remote MCP server
@@ -107,7 +108,15 @@ or in a project's `.mcp.json`:
 }
 ```
 
-Without the header the tools still work, but `audit_site` is limited to the demo shop.
+Without the header the tools still work, but `audit_site` is limited to the demo shop. Same rate limits as the UI.
+
+Test it: `npm test` covers every tool's JSON on the recorded evidence (`test/unit/mcp-tools.test.ts`). Against a deployment (starts no audits):
+
+```sh
+APP_URL=https://cf-ai-tag-health.<subdomain>.workers.dev \
+FIXTURE_URL=https://cf-ai-tag-health-broken-shop.<subdomain>.workers.dev \
+AUDIT_ACCESS_TOKEN=<token> node test/e2e/mcp.mjs
+```
 
 ## Run locally
 
@@ -127,7 +136,7 @@ Tests:
 
 ```sh
 npm test               # unit tests: checks run on recorded evidence, no browser
-npm run test:e2e       # clean / broken mode, the PF-1 fix loop (reject + approve) and an MCP smoke test
+npm run test:e2e       # clean / broken mode, the PF-1 fix loop (reject + approve, only banner_cls changes) and an MCP smoke test
 npm run record:evidence  # re-record test/fixtures/evidence/{broken,clean}.json
 ```
 
@@ -171,7 +180,7 @@ npm run deploy         # vite build && wrangler deploy
 ## Safety limits
 
 - Targets must be `http(s)`, without credentials, and not localhost / private / reserved IPs / IPv6 literals / `.local`-style names (the fixture is always allowed). Hostnames that resolve to private IPs are not detected.
-- Per-site cooldown (`AUDIT_COOLDOWN_SECONDS`, default 120) and a global daily cap across all sites (`DAILY_AUDIT_CAP`, default 50; the fixture is exempt), kept in the `AuditQuota` Durable Object.
+- Per-site cooldown (`AUDIT_COOLDOWN_SECONDS`, default 120), plus the daily cap with its demo reserve and the per-IP limit (see *Access and rate limits*), kept in the `AuditQuota` Durable Object.
 - Collected evidence never stores PII values: known PII parameters (`ud[em]`, `em`, `ph`, …) are replaced by shape descriptors such as `<sha256>` or `<redacted:email:len=20>`.
 
 ## Roadmap
@@ -195,4 +204,10 @@ Exact versions (no `^`/`~`), because the Agents SDK moves fast:
 | `wrangler` | 4.173.1 |
 | `@cloudflare/vite-plugin` | 1.72.2 (2.x requires `cloudflare.config.ts`; this project uses `wrangler.jsonc`) |
 
-Model: Workers AI `@cf/meta/llama-3.3-70b-instruct-fp8-fast` via `createAI` from `agents/models/ai-sdk`.
+## Model
+
+Workers AI `@cf/meta/llama-3.3-70b-instruct-fp8-fast`, set by the `MODEL` var and used for both steps (`report` explanations and `chat`). `aiModel(env, step)` (`src/agent/model.ts`) wraps `createAI` from `agents/models/ai-sdk`:
+
+- every call is logged as `{"event":"workers_ai_call","model":…,"step":"report"|"chat","latencyMs":…,"ok":…}` (Workers Logs / `wrangler tail`);
+- calls go through AI Gateway `AI_GATEWAY` (default `default`, created on first use) with `step` as metadata, so they show up under AI → AI Gateway in the dashboard. Set `AI_GATEWAY` to `""` to call Workers AI directly.
+- the chat sends the model only the last 8 messages (the findings are in the system prompt): Llama 3.3's window is 24k tokens and audit reports are long.

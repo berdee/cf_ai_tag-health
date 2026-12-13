@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { proposeFix } from "../../src/checks/fixes";
 import { pf1 } from "../../src/checks/pf-1";
-import { APPLY_FIX_TOOL, type FixRecord, FIX_APPROVAL_TTL_MS, answeredApprovals, gateApplyFix } from "../../src/shared/approval";
+import { APPLY_FIX_TOOL, type FixRecord, FIX_APPROVAL_TTL_MS, answeredApprovals, fixtureChangeFor, gateApplyFix } from "../../src/shared/approval";
 import { brokenEvidence } from "./helpers";
 
 const now = 1_800_000_000_000;
@@ -81,5 +81,27 @@ describe("PF-1 fix proposal", () => {
   it("other findings get guidance only, never an applyable fix", () => {
     const p = proposeFix({ id: "CN-1", subject: "meta", evidence: {} }, { isFixture: true });
     expect(p).toMatchObject({ kind: "guidance", snippet: null, applyable: false, findingKey: "CN-1:meta" });
+  });
+});
+
+describe("apply_fix: what it changes", () => {
+  it("without an Approve click nothing passes the gate, so no fixture request is made", () => {
+    const transcript = [{ role: "assistant", parts: [part("approval-requested", { approval: { id: "a1" } })] }];
+    const decision = answeredApprovals(transcript)[0] ?? null;
+    expect(gateApplyFix({ decision, fix, findingOpen: true, now })).toMatchObject({ ok: false });
+  });
+
+  it("with approval, the PF-1 fix turns off banner_cls and no other flag", () => {
+    const transcript = [{ role: "assistant", parts: [part("approval-responded", { approval: { id: "a1", approved: true } })] }];
+    const decision = answeredApprovals(transcript)[0];
+    expect(gateApplyFix({ decision, fix, findingOpen: true, now })).toEqual({ ok: true });
+    const p = proposeFix(pf1(brokenEvidence).findings[0], { isFixture: true });
+    expect(fixtureChangeFor(p.applyVia)).toEqual({ path: "flags", body: { banner_cls: false } });
+  });
+
+  it("proposals that are not wired map to no change at all", () => {
+    expect(fixtureChangeFor(null)).toBeNull();
+    expect(fixtureChangeFor("fixture:something_else")).toBeNull();
+    expect(fixtureChangeFor(proposeFix(pf1(brokenEvidence).findings[0], { isFixture: false }).applyVia)).toBeNull();
   });
 });

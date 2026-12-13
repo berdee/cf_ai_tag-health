@@ -49,3 +49,15 @@ describe("scout diff", () => {
     expect(d.stillFailing).toEqual(["CN-1:meta"]);
   });
 });
+
+describe("scout diff: unchanged", () => {
+  it("the same failures twice are only still failing", () => {
+    const d = diffAudits([audit(["PF-1", "CN-1:meta"])], audit(["CN-1:meta", "PF-1"]));
+    expect(d).toMatchObject({ newFindings: [], regressed: [], resolved: [], notChecked: [], stillFailing: ["CN-1:meta", "PF-1"] });
+  });
+
+  it("a clean site that stays clean reports nothing", () => {
+    const d = diffAudits([audit([]), audit([])], audit([]));
+    expect(d).toMatchObject({ newFindings: [], regressed: [], resolved: [], stillFailing: [], notChecked: [] });
+  });
+});

@@ -64,3 +64,14 @@ export function gateApplyFix(input: {
   if (!findingOpen) return { ok: false, reason: `${fix.findingKey} is no longer open.` };
   return { ok: true };
 }
+
+/** The fixture admin request behind an applyable proposal. */
+export type FixtureChange = { path: "flags"; body: { banner_cls: false } };
+
+/**
+ * The only change apply_fix can make: on the demo shop we own (FIXTURE_ORIGIN),
+ * turn off the banner_cls flag and nothing else. Any other proposal maps to null.
+ */
+export function fixtureChangeFor(applyVia: string | null): FixtureChange | null {
+  return applyVia === "fixture:reserve_banner_space" ? { path: "flags", body: { banner_cls: false } } : null;
+}

@@ -1,6 +1,5 @@
 import { AIChatAgent, type OnChatMessageOptions } from "@cloudflare/ai-chat";
 import { type Connection, type ConnectionContext, callable, getCurrentAgent } from "agents";
-import { createAI } from "agents/models/ai-sdk";
 import {
   type UIMessage,
   convertToModelMessages,
@@ -22,20 +21,20 @@ import {
   configPermission,
   webhookPermission
 } from "../shared/access";
-import { APPLY_FIX_TOOL, answeredApprovals, gateApplyFix } from "../shared/approval";
+import { APPLY_FIX_TOOL, answeredApprovals, fixtureChangeFor, gateApplyFix } from "../shared/approval";
 import { type AuditDiff, diffAudits } from "../shared/audit-diff";
 import { type AuditEvidence, DEFAULT_SITE_CONFIG, type Json, type SiteConfig } from "../shared/evidence";
 import { HOME_SITE, siteKey } from "../shared/site";
 import { type AuditRow, type AuditSummary, type AuditTrigger, type FindingRow, SiteDb } from "./db";
 import type { FindingToExplain } from "./explain";
-import { CHAT_MODEL } from "./model";
+import { aiModel } from "./model";
 import { HOME_PROMPT, SYSTEM_PROMPT, findingsContext } from "./prompts";
 import { auditReportMarkdown, fixProposalMarkdown, scoutReportMarkdown } from "./report";
 import { type ConfigureResult, mergeSiteConfig } from "../shared/site-config";
 import { stripInlineToolCallsTransform } from "../shared/tool-text";
 import { checkTarget } from "./target";
+import { explainJson, findOpenIn, findingKey, findingsJson, notOpenError } from "./tool-json";
 
-export { CHAT_MODEL };
 
 /** Matches fixtures/broken-shop (see its x-tag-gateway / x-zaraz-path meta tags). */
 const FIXTURE_SITE_CONFIG: SiteConfig = {
@@ -50,6 +49,8 @@ const FIXTURE_SITE_CONFIG: SiteConfig = {
 const SYSTEM: Caller = { kind: "system" };
 /** Daily at 06:00 UTC. */
 const SCOUT_CRON = "0 6 * * *";
+/** Chat turns sent to the model (Llama 3.3 has a 24k-token window). */
+const CHAT_HISTORY_MESSAGES = 8;
 const FIX_COMMAND = /^\s*\/?(?:propose\s+)?fix\s+([a-z]{2,3}-\d+)(?::(\S+))?\s*$/i;
 
 const AUDIT_COMMAND = /^\s*\/?audit\b\s*(\S+)?\s*$/i;
@@ -91,6 +92,8 @@ export interface SiteState {
   config: SiteConfig;
   /** Daily scout; webhook is only shown as configured or not. */
   watch: { schedule: "daily" | "off"; webhook: boolean };
+  /** Workers AI model id (MODEL), for the explanation labels. */
+  model: string;
   audit: AuditView | null;
   findings: FindingView[];
 }
@@ -117,7 +120,6 @@ function toFindingView(f: FindingRow): FindingView {
   };
 }
 
-const findingKey = (f: { id: string; subject: string }) => (f.subject ? `${f.id}:${f.subject}` : f.id);
 
 function textMessage(text: string): UIMessage {
   return { id: crypto.randomUUID(), role: "assistant", parts: [{ type: "text", text }] };
@@ -188,6 +190,7 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
         const w = this.db.watch(this.name);
         return { schedule: w.cron ? "daily" : "off", webhook: Boolean(w.webhook) };
       })(),
+      model: this.env.MODEL,
       audit: latest
         ? {
             id: latest.id,
@@ -268,17 +271,20 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
       const wait = Math.ceil((cooldownMs - (now - latest.started_at)) / 1000);
       return { ok: false, error: `Cooldown: this site was audited recently. Try again in ${wait}s.` };
     }
+    const quota = this.env.AUDIT_QUOTA.getByName("global");
     if (caller.kind === "user") {
-      const limit = Number(this.env.AUDITS_PER_IP_PER_HOUR ?? "10");
-      const perClient = await this.env.AUDIT_QUOTA.getByName("global").consumeClient(caller.client, limit);
+      const limit = Number(this.env.AUDITS_PER_IP_PER_HOUR ?? "5");
+      const perClient = await quota.consumeClient(caller.client, limit);
       if (!perClient.allowed) {
         return { ok: false, error: `Rate limit: ${limit} audits per hour from your network. Try again in ${perClient.retryAfterSeconds}s.` };
       }
     }
-    if (!isFixture) {
-      const quota = await this.env.AUDIT_QUOTA.getByName("global").consume(Number(this.env.DAILY_AUDIT_CAP ?? "50"));
-      if (!quota.allowed) return { ok: false, error: `Daily audit cap reached (${quota.cap}). Try again tomorrow.` };
-    }
+    const daily = await quota.consume(
+      isFixture ? "demo" : "other",
+      Number(this.env.DAILY_AUDIT_CAP ?? "50"),
+      Number(this.env.DEMO_DAILY_RESERVE ?? "20")
+    );
+    if (!daily.allowed) return { ok: false, error: daily.reason };
 
     const auditId = `aud_${now.toString(36)}_${crypto.randomUUID().slice(0, 8)}`;
     this.db.upsertSite(host, checked.url.toString());
@@ -331,7 +337,7 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
     if (!audit) return;
     if (audit.trigger === "scout") return this.reportScout(audit);
     if (audit.trigger === "verify") return this.reportFixVerification(audit);
-    await this.postToChat(auditReportMarkdown(audit, this.db.openFindings()));
+    await this.postToChat(auditReportMarkdown(audit, this.db.openFindings(), this.env.MODEL));
   }
 
   // ----------------------------------------------------------------- scout
@@ -353,7 +359,7 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
   private async reportScout(audit: AuditRow) {
     const diff = this.compareAudits(undefined, audit.id);
     if ("error" in diff) return this.postToChat(`**Scout** ${diff.error}`);
-    await this.postToChat(scoutReportMarkdown(audit, diff, this.db.openFindings()));
+    await this.postToChat(scoutReportMarkdown(audit, diff, this.db.openFindings(), this.env.MODEL));
     const webhook = this.db.watch(this.name).webhook;
     if (webhook) {
       const body = JSON.stringify({ site: this.name, auditId: audit.id, target: audit.target, diff });
@@ -409,67 +415,25 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
   // ------------------------------------------------------------------ fixes
 
   private findOpen(findingId: string): FindingRow | null {
-    const wanted = findingId.trim().toUpperCase();
-    const open = this.db.openFindings();
-    return open.find((f) => findingKey(f).toUpperCase() === wanted) ?? open.find((f) => f.id === wanted) ?? null;
+    return findOpenIn(this.db.openFindings(), findingId);
   }
 
   /** get_findings (MCP): JSON with stable finding ids. */
   findingsReport(since?: number) {
-    const audit = this.db.latestAudit();
-    const summary: AuditSummary | null = audit?.summary_json ? JSON.parse(audit.summary_json) : null;
     const rows = since === undefined ? this.db.openFindings() : this.db.findingsSince(since);
-    return {
-      site: this.name,
-      latestAudit: audit
-        ? {
-            id: audit.id,
-            status: audit.status,
-            trigger: audit.trigger,
-            target: audit.target,
-            startedAt: new Date(audit.started_at).toISOString(),
-            finishedAt: audit.finished_at ? new Date(audit.finished_at).toISOString() : null,
-            checksRun: summary?.checksRun ?? [],
-            checksSkipped: summary?.checksSkipped ?? [],
-            error: audit.error
-          }
-        : null,
-      findings: rows.map((f) => ({
-        id: findingKey(f),
-        check: f.id,
-        status: f.status,
-        severity: f.severity,
-        title: f.title,
-        expected: f.expected,
-        actual: f.actual,
-        firstSeen: new Date(f.first_seen).toISOString(),
-        lastSeen: new Date(f.last_seen).toISOString(),
-        explanation: f.explanation_md,
-        explanationSource: f.explanation_source
-      }))
-    };
+    return findingsJson(this.name, this.db.latestAudit(), rows);
   }
 
   /** explain_finding (chat tool and MCP). */
   explainFindingJson(findingId: string) {
     const f = this.findOpen(findingId);
-    if (!f) return { error: `No open finding ${findingId}. Open: ${this.db.openFindings().map(findingKey).join(", ") || "none"}` };
-    return {
-      id: findingKey(f),
-      severity: f.severity,
-      title: f.title,
-      expected: f.expected,
-      actual: f.actual,
-      evidence: JSON.stringify(JSON.parse(f.evidence_json)).slice(0, 3000),
-      explanation: f.explanation_md,
-      explanationSource: f.explanation_source
-    };
+    return f ? explainJson(f) : notOpenError(this.db.openFindings(), findingId);
   }
 
   /** Read-only proposal (MCP propose_fix, chat tool). */
   proposalFor(findingId: string): FixProposal | { error: string } {
     const f = this.findOpen(findingId);
-    if (!f) return { error: `No open finding ${findingId}. Open: ${this.db.openFindings().map(findingKey).join(", ") || "none"}` };
+    if (!f) return notOpenError(this.db.openFindings(), findingId);
     return proposeFix({ id: f.id, subject: f.subject, evidence: JSON.parse(f.evidence_json) }, { isFixture: this.isFixture });
   }
 
@@ -511,7 +475,9 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
       if (fix && !decision.approved) this.db.setFixStatus(fix.id, "rejected");
       return this.toolResultResponse(decision.toolCallId, { applied: false, reason: gate.reason }, `Not applied: ${gate.reason}`);
     }
-    const applied = await this.fixtureAdmin("fix", { fix: "reserve_banner_space" });
+    const change = fixtureChangeFor(fix!.proposal.applyVia);
+    if (!change) return this.toolResultResponse(decision.toolCallId, { applied: false, reason: "No wired fix" }, "Not applied: this fix is proposal-only.");
+    const applied = await this.fixtureAdmin(change.path, change.body);
     if (!applied.ok) {
       return this.toolResultResponse(decision.toolCallId, { applied: false, reason: applied.error }, `Could not apply the fix: ${applied.error}`);
     }
@@ -530,7 +496,7 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
   private async reportFixVerification(audit: AuditRow) {
     const fixId = this.db.fixVerifiedBy(audit.id);
     const fix = fixId ? this.db.fix(fixId) : null;
-    if (!fix) return this.postToChat(auditReportMarkdown(audit, this.db.openFindings()));
+    if (!fix) return this.postToChat(auditReportMarkdown(audit, this.db.openFindings(), this.env.MODEL));
     const stillOpen = this.db.isOpen(fix.findingKey);
     this.db.setFixStatus(fix.id, stillOpen ? "failed" : "verified");
     this.refreshState();
@@ -555,7 +521,7 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
   }
 
   /** Fixture admin API (service binding in production). */
-  private async fixtureAdmin(path: "fix" | "reset", body: object): Promise<{ ok: true } | { ok: false; error: string }> {
+  private async fixtureAdmin(path: "flags" | "reset", body: object): Promise<{ ok: true } | { ok: false; error: string }> {
     if (!this.isFixture) return { ok: false, error: "Only the demo shop can be changed by the agent." };
     if (!this.env.FIXTURE_ADMIN_TOKEN) return { ok: false, error: "FIXTURE_ADMIN_TOKEN is not set." };
     const url = `${this.env.FIXTURE_ORIGIN}/__admin/${path}`;
@@ -615,17 +581,19 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
       );
     }
 
-    const ai = createAI({ binding: this.env.AI });
     const isHome = this.name === HOME_SITE;
     const findings = this.db.openFindings().map(toFindingView);
     const result = streamText({
-      model: ai(CHAT_MODEL),
+      model: aiModel(this.env, "chat"),
       system: isHome ? HOME_PROMPT : SYSTEM_PROMPT(this.name, findingsContext(this.state.audit, findings)),
       // Llama 3.3 has a 24k-token window: keep old tool payloads out of context.
       messages: pruneMessages({
         // apply_fix parts are UI-only approval cards (the model has no such tool).
+        // Only recent turns: audit and scout reports are long, and the findings are in the system prompt anyway.
         messages: await convertToModelMessages(
-          this.messages.map((m) => ({ ...m, parts: m.parts.filter((p) => p.type !== `tool-${APPLY_FIX_TOOL}`) }))
+          this.messages
+            .slice(-CHAT_HISTORY_MESSAGES)
+            .map((m) => ({ ...m, parts: m.parts.filter((p) => p.type !== `tool-${APPLY_FIX_TOOL}`) }))
         ),
         toolCalls: "before-last-2-messages"
       }),
@@ -650,7 +618,11 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
         explain_finding: tool({
           description: "Full evidence and stored explanation of one open finding.",
           inputSchema: z.object({ finding_id: z.string().describe('Finding id, e.g. "CN-1:meta" or "GW-2"') }),
-          execute: async ({ finding_id }) => this.explainFindingJson(finding_id)
+          execute: async ({ finding_id }) => {
+            const result = this.explainFindingJson(finding_id);
+            // Keep the model's context small (24k tokens).
+            return "error" in result ? result : { ...result, evidence: JSON.stringify(result.evidence).slice(0, 3000) };
+          }
         }),
         propose_fix: tool({
           description: "The concrete fix for one open finding (read-only; nothing is changed).",

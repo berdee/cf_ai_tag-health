@@ -38,10 +38,16 @@
     // Replace berduginalex with your workers.dev subdomain before deploying.
     "FIXTURE_ORIGIN": "https://cf-ai-tag-health-broken-shop.berduginalex.workers.dev",
     "AUDIT_COOLDOWN_SECONDS": "120",
+    // Daily audits across all sites; DEMO_DAILY_RESERVE of them only the demo shop can use.
     "DAILY_AUDIT_CAP": "50",
+    "DEMO_DAILY_RESERVE": "20",
     "ALLOW_PRIVATE_TARGETS": "false",
     // Per client IP, across all sites (demo shop included); scout and fix verification are exempt.
-    "AUDITS_PER_IP_PER_HOUR": "10"
+    "AUDITS_PER_IP_PER_HOUR": "5",
+    // Workers AI model for the report explanations and the chat.
+    "MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    // AI Gateway id for Workers AI calls ("default" is created on first use); "" calls Workers AI directly.
+    "AI_GATEWAY": "default"
   }
   // Secrets (wrangler secret put):
   //   AUDIT_ACCESS_TOKEN  - needed to audit any site other than the demo shop (UI, API, MCP)

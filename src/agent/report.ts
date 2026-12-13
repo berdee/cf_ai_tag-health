@@ -1,16 +1,16 @@
 import type { FixProposal } from "../checks/fixes";
 import type { AuditDiff } from "../shared/audit-diff";
+import { explanationSourceLabel } from "../shared/model-label";
 import type { AuditRow, AuditSummary, FindingRow } from "./db";
 
 const SEVERITY_ICON: Record<string, string> = { critical: "🟥", high: "🟧", medium: "🟨", low: "🟦", info: "⬜" };
 
-export const EXPLANATION_SOURCE_LABEL = { llm: "written by Llama 3.3", template: "from the fix guide" } as const;
 
 const label = (f: { id: string; subject: string }) => (f.subject ? `${f.id} · ${f.subject}` : f.id);
 
-function explanationBlock(f: FindingRow): string[] {
+function explanationBlock(f: FindingRow, model: string): string[] {
   if (!f.explanation_md) return [];
-  const source = f.explanation_source ? ` _(${EXPLANATION_SOURCE_LABEL[f.explanation_source]})_` : "";
+  const source = f.explanation_source ? ` _(${explanationSourceLabel(f.explanation_source, model)})_` : "";
   return ["", `#### ${SEVERITY_ICON[f.severity] ?? ""} ${label(f)}: ${f.title}${source}`, "", f.explanation_md];
 }
 
@@ -24,7 +24,7 @@ function skippedLine(summary: AuditSummary): string {
  * Audit report posted to chat. Verdicts, table and counts are deterministic;
  * the per-finding paragraphs are the stored explanations (LLM or template).
  */
-export function auditReportMarkdown(audit: AuditRow, open: FindingRow[]): string {
+export function auditReportMarkdown(audit: AuditRow, open: FindingRow[], model: string): string {
   const summary: AuditSummary | null = audit.summary_json ? JSON.parse(audit.summary_json) : null;
   const lines = [`**Audit complete** for ${audit.target} (\`${audit.id}\`)`];
 
@@ -41,7 +41,7 @@ export function auditReportMarkdown(audit: AuditRow, open: FindingRow[]): string
     for (const f of open) {
       lines.push(`| ${SEVERITY_ICON[f.severity] ?? ""} | **${label(f)}** | ${f.title} | ${f.expected} | ${f.actual} |`);
     }
-    for (const f of open) lines.push(...explanationBlock(f));
+    for (const f of open) lines.push(...explanationBlock(f, model));
   }
   if (summary.newFindings.length) lines.push("", `New: ${summary.newFindings.join(", ")}`);
   if (summary.resolved.length) lines.push("", `Resolved: ${summary.resolved.join(", ")}`);
@@ -51,7 +51,7 @@ export function auditReportMarkdown(audit: AuditRow, open: FindingRow[]): string
 }
 
 /** Daily scout report: what changed since the previous audits (deterministic diff). */
-export function scoutReportMarkdown(audit: AuditRow, diff: AuditDiff, open: FindingRow[]): string {
+export function scoutReportMarkdown(audit: AuditRow, diff: AuditDiff, open: FindingRow[], model: string): string {
   const summary: AuditSummary | null = audit.summary_json ? JSON.parse(audit.summary_json) : null;
   const byKey = new Map(open.map((f) => [f.subject ? `${f.id}:${f.subject}` : f.id, f]));
   const list = (keys: string[]) => keys.map((k) => `\`${k}\`${byKey.get(k) ? ` ${byKey.get(k)!.title}` : ""}`).join(", ");
@@ -69,7 +69,7 @@ export function scoutReportMarkdown(audit: AuditRow, diff: AuditDiff, open: Find
   if (summary) lines.push("", `Checks run: ${summary.checksRun.join(", ") || "none"}${skippedLine(summary)}`);
   for (const k of [...diff.newFindings, ...diff.regressed]) {
     const f = byKey.get(k);
-    if (f) lines.push(...explanationBlock(f));
+    if (f) lines.push(...explanationBlock(f, model));
   }
   lines.push("", "_Pass/fail and the diff come from deterministic checks; explanations are labelled with their source._");
   return lines.join("\n");

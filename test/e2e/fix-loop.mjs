@@ -34,14 +34,15 @@ try {
   const rejectText = await answer(chat, rejected, false);
   assert.match(rejectText, /Not applied: The user rejected this fix/);
   assert.equal((await fix(rejected.fixId)).status, "rejected");
-  assert.equal((await fixtureFlags()).banner_cls, true, "a rejected fix must not touch the fixture");
+  assert.ok(Object.values(await fixtureFlags()).every(Boolean), "a rejected fix must not touch the fixture");
   console.log("PASS reject: fixture unchanged");
 
-  // Approve: applied, verified by a deterministic re-audit.
+  // Approve: only banner_cls changes, then a deterministic re-audit verifies it.
+  const before = await fixtureFlags();
   const approved = await propose(chat);
   const approveText = await answer(chat, approved, true);
   assert.match(approveText, /Applied `fix_/);
-  assert.equal((await fixtureFlags()).banner_cls, false, "the fixture switched to the fix");
+  assert.deepEqual(await fixtureFlags(), { ...before, banner_cls: false }, "apply_fix turns off banner_cls and nothing else");
 
   let status = "applied";
   for (let i = 0; i < 90 && status === "applied"; i++) {

@@ -1,6 +1,8 @@
 // Remote MCP smoke test: tools are listed, read-only tools return findings
 // JSON, and without the access token only the demo shop can be audited.
 //   node test/e2e/mcp.mjs   (needs the app running; uses the existing fixture audit)
+// Production: APP_URL=https://<app> FIXTURE_URL=https://<fixture> AUDIT_ACCESS_TOKEN=... node test/e2e/mcp.mjs
+// (starts no audits: the token check uses an invalid gateway_path, refused before any quota is used)
 import assert from "node:assert/strict";
 import { APP, FIXTURE } from "../../scripts/lib.mjs";
 

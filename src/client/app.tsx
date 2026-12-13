@@ -4,6 +4,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Streamdown } from "streamdown";
 import type { FindingView, SiteAgent, SiteState } from "../agent/site-agent";
 import type { SiteConfig } from "../shared/evidence";
+import { explanationSourceLabel } from "../shared/model-label";
 import { HOME_SITE, siteKey } from "../shared/site";
 
 const AUDIT_COMMAND = /^\s*\/?audit\s+(\S+)/i;
@@ -269,7 +270,7 @@ function Workspace({
         )}
         {state && <SiteSettings config={state.config} onSave={(patch) => agent.call("configureSite", [patch])} />}
         {state?.findings.map((f) => (
-          <FindingCard key={f.key} finding={f} onProposeFix={() => chat.sendMessage({ text: `fix ${f.key}` })} />
+          <FindingCard key={f.key} finding={f} model={state.model} onProposeFix={() => chat.sendMessage({ text: `fix ${f.key}` })} />
         ))}
         {state?.audit?.status === "complete" && state.findings.length === 0 && (
           <p className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
@@ -394,12 +395,7 @@ function SiteSettings({
   );
 }
 
-const SOURCE_LABEL = {
-  llm: "Written by Llama 3.3 from the evidence",
-  template: "From the fix guide (the LLM's text was unavailable or rejected)"
-} as const;
-
-function FindingCard({ finding: f, onProposeFix }: { finding: FindingView; onProposeFix: () => void }) {
+function FindingCard({ finding: f, model, onProposeFix }: { finding: FindingView; model: string; onProposeFix: () => void }) {
   return (
     <details className="rounded-lg border border-stone-200 p-3 text-sm dark:border-stone-800">
       <summary className="cursor-pointer list-none">
@@ -423,9 +419,9 @@ function FindingCard({ finding: f, onProposeFix }: { finding: FindingView; onPro
             <span
               className={`mr-1 rounded px-1 py-0.5 font-semibold ${f.explanationSource === "llm" ? "bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-200" : "bg-stone-200 text-stone-700 dark:bg-stone-800 dark:text-stone-300"}`}
             >
-              {f.explanationSource === "llm" ? "LLM" : "Fix guide"}
+              {explanationSourceLabel(f.explanationSource ?? "template", model)}
             </span>
-            {SOURCE_LABEL[f.explanationSource ?? "template"]} · pass/fail from the deterministic check
+            pass/fail from the deterministic check
           </p>
         </div>
       )}

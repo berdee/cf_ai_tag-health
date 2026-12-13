@@ -40,7 +40,7 @@ export class AuditWorkflow extends AgentWorkflow<SiteAgent, AuditParams> {
       await step.do("llm_report", { retries: { limit: 1, delay: "5 seconds" }, timeout: "3 minutes" }, async () => {
         const pending = await this.agent.findingsToExplain();
         const explained = await Promise.all(
-          pending.map(async (f) => ({ key: { id: f.id, subject: f.subject }, ...(await explainFinding(this.env.AI, f)) }))
+          pending.map(async (f) => ({ key: { id: f.id, subject: f.subject }, ...(await explainFinding(this.env, f)) }))
         );
         await this.agent.saveExplanations(explained);
         return explained.length;

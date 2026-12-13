@@ -1,9 +1,8 @@
-import { createAI } from "agents/models/ai-sdk";
 import { generateText } from "ai";
 import { PLAYBOOK, templateExplanation } from "../checks/playbook";
 import type { CheckId } from "../checks";
 import { isUsableExplanation } from "../shared/explanation-guard";
-import { CHAT_MODEL } from "./model";
+import { aiModel } from "./model";
 
 export interface FindingToExplain {
   key: string;
@@ -29,7 +28,7 @@ Write exactly three short paragraphs, at most 110 words in total:
  * text stored next to the finding; it cannot open, close or change findings.
  * Falls back to the fixed playbook text when the model fails or misbehaves.
  */
-export async function explainFinding(ai: Ai, f: FindingToExplain): Promise<{ text: string; source: "llm" | "template" }> {
+export async function explainFinding(env: Pick<Env, "AI" | "MODEL" | "AI_GATEWAY">, f: FindingToExplain): Promise<{ text: string; source: "llm" | "template" }> {
   const reference = PLAYBOOK[f.id];
   const prompt = JSON.stringify(
     {
@@ -42,7 +41,7 @@ export async function explainFinding(ai: Ai, f: FindingToExplain): Promise<{ tex
   ).slice(0, 6000);
   try {
     const { text } = await generateText({
-      model: createAI({ binding: ai })(CHAT_MODEL),
+      model: aiModel(env, "report"),
       system: EXPLAIN_SYSTEM,
       prompt,
       temperature: 0.2,

@@ -16,3 +16,25 @@ export function rollingWindow(
   const unblockAt = recent[recent.length - limit] + windowMs;
   return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((unblockAt - now) / 1000)) };
 }
+
+export type CapBucket = "demo" | "other";
+
+/**
+ * Daily cap across all sites with a reserve for the demo shop: other sites
+ * may use at most `cap - reserve`, so at least `reserve` audits a day stay
+ * available for the demo; the demo itself may use whatever is left of `cap`.
+ */
+export function dailyCap(
+  used: Record<CapBucket, number>,
+  bucket: CapBucket,
+  cap: number,
+  reserve: number
+): { allowed: true } | { allowed: false; reason: string } {
+  const total = used.demo + used.other;
+  if (total >= cap) return { allowed: false, reason: `Daily audit cap reached (${cap}). Try again tomorrow.` };
+  const otherCap = Math.max(0, cap - reserve);
+  if (bucket === "other" && used.other >= otherCap) {
+    return { allowed: false, reason: `Daily audit cap for sites other than the demo shop reached (${otherCap}). Try again tomorrow.` };
+  }
+  return { allowed: true };
+}
