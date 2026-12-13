@@ -4,5 +4,5 @@
     // Runtime types come from `wrangler types` (env.d.ts).
     "types": ["node", "vite/client"]
   },
-  "include": ["src", "env.d.ts", "vite.config.ts"]
+  "include": ["src", "test", "env.d.ts", "vite.config.ts", "vitest.config.ts"]
 }

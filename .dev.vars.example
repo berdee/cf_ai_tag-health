@@ -1,2 +1,5 @@
 # Copy to .dev.vars for local development. Never commit .dev.vars.
-# (M0 needs no secrets: Workers AI uses the binding.)
+FIXTURE_ORIGIN=http://localhost:8788
+ALLOW_PRIVATE_TARGETS=true
+AUDIT_COOLDOWN_SECONDS=0
+FIXTURE_ADMIN_TOKEN=dev-fixture-token

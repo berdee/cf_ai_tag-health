@@ -1,0 +1,2 @@
+# Copy to .dev.vars. Must match the main app's FIXTURE_ADMIN_TOKEN.
+FIXTURE_ADMIN_TOKEN=dev-fixture-token

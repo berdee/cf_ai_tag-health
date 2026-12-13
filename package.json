@@ -11,12 +11,15 @@
     "deploy": "vite build && wrangler deploy",
     "types": "wrangler types env.d.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:e2e": "node test/e2e/clean-mode.mjs",
+    "record:evidence": "node scripts/record-evidence.mjs"
   },
   "dependencies": {
     "@ai-sdk/provider": "4.0.40",
     "@ai-sdk/react": "4.0.201",
     "@cloudflare/ai-chat": "0.12.6",
+    "@cloudflare/puppeteer": "2.0.1",
     "agents": "0.36.0",
     "ai": "7.1.5",
     "react": "19.3.1",

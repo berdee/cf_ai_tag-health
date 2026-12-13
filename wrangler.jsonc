@@ -9,13 +9,33 @@
   "observability": { "enabled": true },
   // Workers AI has no local simulation, so it always runs remotely in dev.
   "ai": { "binding": "AI", "remote": true },
+  // Local dev uses local Chrome (can reach the localhost fixture); add
+  // "remote": true to test against Cloudflare's Browser Run.
+  "browser": { "binding": "BROWSER" },
+  "workflows": [
+    { "name": "audit-workflow", "binding": "AUDIT_WORKFLOW", "class_name": "AuditWorkflow" }
+  ],
   "assets": {
     "directory": "./public",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/agents/*", "/mcp"]
+    "run_worker_first": ["/agents/*", "/api/*", "/mcp"]
   },
   "durable_objects": {
-    "bindings": [{ "name": "SiteAgent", "class_name": "SiteAgent" }]
+    "bindings": [
+      { "name": "SiteAgent", "class_name": "SiteAgent" },
+      { "name": "AUDIT_QUOTA", "class_name": "AuditQuota" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SiteAgent"] }]
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["SiteAgent"] },
+    { "tag": "v2", "new_sqlite_classes": ["AuditQuota"] }
+  ],
+  "vars": {
+    // Replace <subdomain> with your workers.dev subdomain before deploying.
+    "FIXTURE_ORIGIN": "https://cf-ai-tag-health-broken-shop.<subdomain>.workers.dev",
+    "AUDIT_COOLDOWN_SECONDS": "120",
+    "DAILY_AUDIT_CAP": "50",
+    "ALLOW_PRIVATE_TARGETS": "false"
+  }
+  // Secrets (wrangler secret put): FIXTURE_ADMIN_TOKEN (used from M4)
 }

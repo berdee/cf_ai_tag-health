@@ -1,0 +1,327 @@
+{
+  "version": 1,
+  "target": "https://fixture.test/",
+  "host": "fixture.test",
+  "collectedAt": 1797179317147,
+  "runs": {
+    "noConsent": {
+      "label": "no_consent",
+      "url": "https://fixture.test/",
+      "finalUrl": "https://fixture.test/",
+      "consentClickedAt": null,
+      "consentSelector": null,
+      "requests": [
+        {
+          "t": 1,
+          "url": "https://fixture.test/",
+          "method": "GET",
+          "resourceType": "document",
+          "firstParty": true,
+          "stubbed": false,
+          "status": 200
+        },
+        {
+          "t": 10,
+          "url": "https://fixture.test/zr/i.js",
+          "method": "GET",
+          "resourceType": "script",
+          "firstParty": true,
+          "stubbed": false,
+          "status": 0
+        },
+        {
+          "t": 10,
+          "url": "https://fixture.test/gtag-gw/gtag/js?id=G-FIXTURE01",
+          "method": "GET",
+          "resourceType": "script",
+          "firstParty": true,
+          "stubbed": false,
+          "status": 200
+        },
+        {
+          "t": 10,
+          "url": "https://fixture.test/assets/shop-tags.js",
+          "method": "GET",
+          "resourceType": "script",
+          "firstParty": true,
+          "stubbed": false,
+          "status": 200
+        },
+        {
+          "t": 21,
+          "url": "https://www.googletagmanager.com/gtm.js?id=GTM-FIXTURE",
+          "method": "GET",
+          "resourceType": "script",
+          "firstParty": false,
+          "stubbed": true,
+          "vendor": "google",
+          "vendorKind": "library",
+          "status": 204
+        },
+        {
+          "t": 21,
+          "url": "https://www.facebook.com/tr?id=000000FIXTURE&ev=PageView&noscript=1",
+          "method": "GET",
+          "resourceType": "image",
+          "firstParty": false,
+          "stubbed": true,
+          "vendor": "meta",
+          "vendorKind": "collect",
+          "status": 204
+        },
+        {
+          "t": 26,
+          "url": "https://fixture.test/favicon.ico",
+          "method": "GET",
+          "resourceType": "other",
+          "firstParty": true,
+          "stubbed": false,
+          "status": 404
+        }
+      ],
+      "dataLayer": [
+        {
+          "t": 19,
+          "source": "dataLayer",
+          "command": "js",
+          "args": [
+            "2026-12-13T16:28:30.664Z"
+          ]
+        },
+        {
+          "t": 19,
+          "source": "dataLayer",
+          "command": "config",
+          "args": [
+            "G-FIXTURE01"
+          ]
+        },
+        {
+          "t": 19,
+          "source": "dataLayer",
+          "command": "consent",
+          "args": [
+            "default",
+            {
+              "ad_storage": "denied",
+              "analytics_storage": "denied",
+              "ad_user_data": "denied",
+              "ad_personalization": "denied"
+            }
+          ]
+        }
+      ],
+      "layoutShifts": [
+        {
+          "t": 641,
+          "value": 0.06818847656249999,
+          "sources": [
+            "MAIN",
+            "HEADER",
+            "A"
+          ]
+        }
+      ],
+      "zarazDefined": false,
+      "errors": [
+        "Unexpected token '<'"
+      ],
+      "truncated": false
+    },
+    "consented": {
+      "label": "consented",
+      "url": "https://fixture.test/",
+      "finalUrl": "https://fixture.test/",
+      "consentClickedAt": 643,
+      "consentSelector": "#consent-accept",
+      "requests": [
+        {
+          "t": 2,
+          "url": "https://fixture.test/",
+          "method": "GET",
+          "resourceType": "document",
+          "firstParty": true,
+          "stubbed": false,
+          "status": 200
+        },
+        {
+          "t": 11,
+          "url": "https://fixture.test/zr/i.js",
+          "method": "GET",
+          "resourceType": "script",
+          "firstParty": true,
+          "stubbed": false,
+          "status": 0
+        },
+        {
+          "t": 12,
+          "url": "https://fixture.test/gtag-gw/gtag/js?id=G-FIXTURE01",
+          "method": "GET",
+          "resourceType": "script",
+          "firstParty": true,
+          "stubbed": false,
+          "status": 200
+        },
+        {
+          "t": 12,
+          "url": "https://fixture.test/assets/shop-tags.js",
+          "method": "GET",
+          "resourceType": "script",
+          "firstParty": true,
+          "stubbed": false,
+          "status": 200
+        },
+        {
+          "t": 21,
+          "url": "https://www.googletagmanager.com/gtm.js?id=GTM-FIXTURE",
+          "method": "GET",
+          "resourceType": "script",
+          "firstParty": false,
+          "stubbed": true,
+          "vendor": "google",
+          "vendorKind": "library",
+          "status": 204
+        },
+        {
+          "t": 21,
+          "url": "https://www.facebook.com/tr?id=000000FIXTURE&ev=PageView&noscript=1",
+          "method": "GET",
+          "resourceType": "image",
+          "firstParty": false,
+          "stubbed": true,
+          "vendor": "meta",
+          "vendorKind": "collect",
+          "status": 204
+        },
+        {
+          "t": 655,
+          "url": "https://www.google-analytics.com/g/collect?v=2&tid=G-FIXTURE01&cid=1234567890.1700000000&_s=1&en=page_view&dl=https%3A%2F%2Ffixture.test%2F&dt=Home%20%C2%B7%20Broken%20Shop&gcs=G111",
+          "method": "GET",
+          "resourceType": "image",
+          "firstParty": false,
+          "stubbed": true,
+          "vendor": "google",
+          "vendorKind": "collect",
+          "status": 204
+        },
+        {
+          "t": 655,
+          "url": "https://www.google-analytics.com/g/collect?v=2&tid=G-FIXTURE01&cid=1234567890.1700000000&_s=2&en=page_view&dl=https%3A%2F%2Ffixture.test%2F&dt=Home%20%C2%B7%20Broken%20Shop&gcs=G111",
+          "method": "GET",
+          "resourceType": "image",
+          "firstParty": false,
+          "stubbed": true,
+          "vendor": "google",
+          "vendorKind": "collect",
+          "status": 204
+        },
+        {
+          "t": 655,
+          "url": "https://www.facebook.com/tr?id=000000FIXTURE&ev=PageView&noscript=1",
+          "method": "GET",
+          "resourceType": "image",
+          "firstParty": false,
+          "stubbed": true,
+          "vendor": "meta",
+          "vendorKind": "collect",
+          "status": 204
+        },
+        {
+          "t": 656,
+          "url": "https://www.facebook.com/tr?id=000000FIXTURE&ev=PageView&ud%5Bem%5D=%3Credacted%3Aemail%3Alen%3D20%3E&ud%5Bph%5D=%3Credacted%3Aphone%3Alen%3D11%3E",
+          "method": "GET",
+          "resourceType": "image",
+          "firstParty": false,
+          "stubbed": true,
+          "vendor": "meta",
+          "vendorKind": "collect",
+          "status": 204
+        },
+        {
+          "t": 656,
+          "url": "https://analytics.tiktok.com/api/v2/pixel?sdkid=FIXTURETT&event=Pageview",
+          "method": "GET",
+          "resourceType": "image",
+          "firstParty": false,
+          "stubbed": true,
+          "vendor": "tiktok",
+          "vendorKind": "collect",
+          "status": 204
+        },
+        {
+          "t": 656,
+          "url": "https://t.co/i/adsct?txn_id=fx1&p_id=Twitter&events=%5B%5B%22pageview%22%2C%7B%7D%5D%5D",
+          "method": "GET",
+          "resourceType": "image",
+          "firstParty": false,
+          "stubbed": true,
+          "vendor": "x",
+          "vendorKind": "collect",
+          "status": 204
+        }
+      ],
+      "dataLayer": [
+        {
+          "t": 19,
+          "source": "dataLayer",
+          "command": "js",
+          "args": [
+            "2026-12-13T16:28:34.000Z"
+          ]
+        },
+        {
+          "t": 20,
+          "source": "dataLayer",
+          "command": "config",
+          "args": [
+            "G-FIXTURE01"
+          ]
+        },
+        {
+          "t": 20,
+          "source": "dataLayer",
+          "command": "consent",
+          "args": [
+            "default",
+            {
+              "ad_storage": "denied",
+              "analytics_storage": "denied",
+              "ad_user_data": "denied",
+              "ad_personalization": "denied"
+            }
+          ]
+        },
+        {
+          "t": 653,
+          "source": "dataLayer",
+          "command": "consent",
+          "args": [
+            "update",
+            {
+              "ad_storage": "granted",
+              "analytics_storage": "granted",
+              "ad_user_data": "granted",
+              "ad_personalization": "granted"
+            }
+          ]
+        }
+      ],
+      "layoutShifts": [
+        {
+          "t": 632,
+          "value": 0.06818847656249999,
+          "sources": [
+            "MAIN",
+            "HEADER",
+            "A"
+          ]
+        }
+      ],
+      "zarazDefined": false,
+      "errors": [
+        "Unexpected token '<'"
+      ],
+      "truncated": false
+    }
+  }
+}

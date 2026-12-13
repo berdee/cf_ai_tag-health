@@ -4,7 +4,7 @@ const base = process.argv[2] ?? "http://localhost:5173";
 const site = process.argv[3] ?? "demo";
 const text = process.argv[4] ?? "In one sentence: what do you check?";
 
-const wsUrl = `${base.replace(/^http/, "ws")}/agents/site-agent/${encodeURIComponent(site)}`;
+const wsUrl = `${base.replace(/^http/, "ws")}/agents/site-agent/${site}`;
 const ws = new WebSocket(wsUrl);
 const requestId = crypto.randomUUID();
 let reply = "";
