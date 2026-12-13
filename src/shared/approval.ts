@@ -75,3 +75,13 @@ export type FixtureChange = { path: "flags"; body: { banner_cls: false } };
 export function fixtureChangeFor(applyVia: string | null): FixtureChange | null {
   return applyVia === "fixture:reserve_banner_space" ? { path: "flags", body: { banner_cls: false } } : null;
 }
+
+/** One-line status for the apply_fix card in chat (null: nothing to show). */
+export function applyFixLine(part: { state?: string; output?: unknown; approval?: { approved?: boolean } }): string | null {
+  const out = part.output as { applied?: boolean; reason?: string; verifyAuditId?: string | null } | undefined;
+  if (out?.applied === true) return `✓ banner_cls → false on the demo shop${out.verifyAuditId ? ` · verifying in ${out.verifyAuditId}` : ""}`;
+  if (out?.applied === false) return `Not applied: ${out.reason ?? "refused"}`;
+  if (part.state === "output-denied" || part.approval?.approved === false) return "Rejected: nothing was changed.";
+  if (part.state === "approval-responded") return "Approved · applying…";
+  return null;
+}

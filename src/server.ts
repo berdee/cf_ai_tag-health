@@ -1,6 +1,6 @@
 import { routeAgentRequest } from "agents";
-import { CLIENT_HEADER, type Caller, PRINCIPAL_HEADER, type Principal } from "./shared/access";
-import { siteKey } from "./shared/site";
+import { CLIENT_HEADER, type Caller, PRINCIPAL_HEADER, type Principal, readPermission, siteAgentName } from "./shared/access";
+import { isHomeName, siteKey } from "./shared/site";
 import { handleMcp } from "./mcp";
 
 export { AuditQuota } from "./agent/quota";
@@ -24,15 +24,42 @@ async function tokenMatches(presented: string, expected: string): Promise<boolea
   return diff === 0;
 }
 
+/** WebSocket tickets: browsers cannot set headers on a WebSocket, and a URL ends up in request logs. */
+const TICKET_TTL_MS = 10 * 60_000;
+
+async function hmacHex(key: string, data: string): Promise<string> {
+  const k = await crypto.subtle.importKey("raw", encoder.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", k, encoder.encode(data));
+  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** "<expiry ms>.<hmac>": proves the token was presented in the last few minutes, without containing it. */
+async function issueTicket(token: string, now = Date.now()): Promise<string> {
+  const exp = now + TICKET_TTL_MS;
+  return `${exp}.${await hmacHex(token, `ws-ticket:${exp}`)}`;
+}
+
+async function ticketValid(ticket: string, token: string, now = Date.now()): Promise<boolean> {
+  const [exp, sig] = ticket.split(".");
+  const expiry = Number(exp);
+  if (!sig || !Number.isFinite(expiry) || expiry < now || expiry > now + TICKET_TTL_MS) return false;
+  return tokenMatches(sig, await hmacHex(token, `ws-ticket:${expiry}`));
+}
+
 /**
  * Works out who is calling. The token comes from `Authorization: Bearer`
- * (MCP, scripts) or `?token=` (browser WebSockets cannot set headers).
+ * (MCP, scripts), a `?ticket=` from /api/ticket (the UI's WebSocket) or
+ * `?token=` (scripts that cannot set WebSocket headers).
  */
 async function identify(request: Request, env: Env): Promise<Extract<Caller, { kind: "user" }>> {
   const url = new URL(request.url);
   const presented = request.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1] ?? url.searchParams.get("token");
   const expected = env.AUDIT_ACCESS_TOKEN;
-  const principal: Principal = presented && expected && (await tokenMatches(presented, expected)) ? "token" : "anon";
+  const ticket = url.searchParams.get("ticket");
+  const principal: Principal =
+    expected && ((presented && (await tokenMatches(presented, expected))) || (ticket && (await ticketValid(ticket, expected))))
+      ? "token"
+      : "anon";
   const ip = request.headers.get("cf-connecting-ip") ?? "local";
   return { kind: "user", principal, client: (await sha256Hex(`tag-health:${ip}`)).slice(0, 16) };
 }
@@ -57,7 +84,20 @@ export default {
     if (url.pathname === "/api/whoami") {
       return Response.json({ principal: caller.principal, tokenConfigured: Boolean(env.AUDIT_ACCESS_TOKEN) });
     }
+    if (url.pathname === "/api/ticket") {
+      if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+      if (caller.principal !== "token" || !env.AUDIT_ACCESS_TOKEN) return Response.json({ error: "Invalid token" }, { status: 401 });
+      return Response.json({ ticket: await issueTicket(env.AUDIT_ACCESS_TOKEN) }, { headers: { "cache-control": "no-store" } });
+    }
     if (url.pathname === "/mcp") return handleMcp(request, env, ctx, caller);
+    if (url.pathname.startsWith("/agents/")) {
+      // Only SiteAgent is reachable from outside (not AuditQuota), and reading
+      // a site needs the token unless it is the demo shop or the caller's home chat.
+      const name = siteAgentName(url.pathname);
+      if (!name) return new Response("Not found", { status: 404 });
+      const allowed = readPermission(caller, { isDemo: name === siteKey(env.FIXTURE_ORIGIN ?? ""), isHome: isHomeName(name) });
+      if (!allowed.ok) return Response.json({ error: allowed.reason }, { status: 403 });
+    }
     return (
       (await routeAgentRequest(withIdentity(request, caller), env)) ||
       new Response("Not found", { status: 404 })

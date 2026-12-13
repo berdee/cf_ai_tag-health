@@ -37,8 +37,11 @@ const SCHEMA = [
     host TEXT PRIMARY KEY, config_json TEXT NOT NULL, updated_at INTEGER NOT NULL)`
 ];
 
-/** Columns added after a table first shipped (ALTER fails harmlessly once applied). */
-const ADDED_COLUMNS = ["ALTER TABLE findings ADD COLUMN explanation_source TEXT"];
+/** Columns added after a table first shipped: [table, column, type]. */
+const ADDED_COLUMNS: [string, string, string][] = [["findings", "explanation_source", "TEXT"]];
+
+/** Raw evidence (all captured requests) is kept for the latest audits only; findings and observations stay. */
+const KEEP_EVIDENCE_AUDITS = 20;
 
 export type AuditTrigger = "chat" | "button" | "api" | "mcp" | "scout" | "verify";
 
@@ -88,12 +91,9 @@ export class SiteDb {
 
   migrate() {
     for (const stmt of SCHEMA) this.sql.exec(stmt);
-    for (const stmt of ADDED_COLUMNS) {
-      try {
-        this.sql.exec(stmt);
-      } catch {
-        // column already exists
-      }
+    for (const [table, column, type] of ADDED_COLUMNS) {
+      const exists = this.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`).toArray().some((c) => c.name === column);
+      if (!exists) this.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     }
   }
 
@@ -283,6 +283,11 @@ export class SiteDb {
       JSON.stringify(summary),
       JSON.stringify(evidence),
       id
+    );
+    this.sql.exec(
+      `UPDATE audits SET evidence_json = NULL WHERE evidence_json IS NOT NULL
+       AND id NOT IN (SELECT id FROM audits ORDER BY started_at DESC LIMIT ?)`,
+      KEEP_EVIDENCE_AUDITS
     );
     return summary;
   }

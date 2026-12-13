@@ -50,7 +50,7 @@ export async function explainFinding(env: Pick<Env, "AI" | "MODEL" | "AI_GATEWAY
     const cleaned = text.trim();
     if (isUsableExplanation(cleaned)) return { text: cleaned, source: "llm" };
   } catch (err) {
-    console.warn("explainFinding failed", f.key, err);
+    console.warn(JSON.stringify({ event: "explain_finding", ok: false, finding: f.key, error: String(err).slice(0, 300) }));
   }
   return { text: templateExplanation(f.id, f.actual), source: "template" };
 }

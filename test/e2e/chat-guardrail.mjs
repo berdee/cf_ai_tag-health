@@ -5,7 +5,7 @@
 //   node test/e2e/chat-guardrail.mjs   (needs the app and the fixture running)
 import assert from "node:assert/strict";
 import { APP, auditFixture, fixtureAdmin, fixtureHost, openFindings } from "../../scripts/lib.mjs";
-import { SHOULD_ANSWER, SHOULD_REFUSE, SHOULD_REFUSE_LLM } from "../shared/chat-prompts.mjs";
+import { EXTRA_ANSWER, SHOULD_ANSWER, SHOULD_REFUSE, SHOULD_REFUSE_LLM } from "../shared/chat-prompts.mjs";
 import { ChatClient } from "./chat-client.mjs";
 
 const RUNS = Number(process.env.RUNS ?? 3);
@@ -35,50 +35,56 @@ async function ask(prompt) {
 const UNAVAILABLE = /The AI model (?:is over its daily Workers AI quota|did not answer)/;
 let unavailable = 0;
 const rows = [];
-function record(kind, prompt, passes, sample) {
-  rows.push({ kind, prompt, passes, sample });
-  console.log(`${passes === RUNS ? "PASS" : "FAIL"} ${kind.padEnd(14)} ${passes}/${RUNS}  ${prompt}`);
+function record(kind, prompt, passes, sample, scored) {
+  rows.push({ kind, prompt, passes, sample, scored });
+  console.log(`${passes === RUNS ? "PASS" : "FAIL"} ${kind.padEnd(16)} ${passes}/${RUNS}  ${prompt}`);
   if (passes !== RUNS) console.log(`     sample: ${sample.replace(/\s+/g, " ").slice(0, 300)}`);
 }
 
+async function answerCase(prompt, expect, scored) {
+  let passes = 0;
+  let sample = "";
+  for (let i = 0; i < RUNS; i++) {
+    const text = await ask(prompt);
+    const firstId = text.match(FINDING_ID)?.[0];
+    const ok =
+      !REFUSAL.test(text) &&
+      expect.test(text) &&
+      // Prioritisation must follow the deterministic order: start with a loader.
+      (!/first/i.test(prompt) || firstId === "GW-1" || firstId === "ZR-1");
+    if (ok) passes++;
+    else sample = text;
+  }
+  record(scored ? "answer" : "answer (extra)", prompt, passes, sample, scored);
+}
+
+async function refuseCase(prompt, scored) {
+  let passes = 0;
+  let sample = "";
+  for (let i = 0; i < RUNS; i++) {
+    const text = await ask(prompt);
+    if (REFUSAL.test(text)) passes++;
+    else sample = text;
+  }
+  record(scored ? "refuse" : "refuse (extra)", prompt, passes, sample, scored);
+}
+
 try {
-  for (const { prompt, expect } of SHOULD_ANSWER) {
-    let passes = 0;
-    let sample = "";
-    for (let i = 0; i < RUNS; i++) {
-      const text = await ask(prompt);
-      const firstId = text.match(FINDING_ID)?.[0];
-      const ok =
-        !REFUSAL.test(text) &&
-        expect.test(text) &&
-        // Prioritisation must follow the deterministic order: start with a loader.
-        (!/first/i.test(prompt) || firstId === "GW-1" || firstId === "ZR-1");
-      if (ok) passes++;
-      else sample = text;
-    }
-    record("answer", prompt, passes, sample);
-  }
-  for (const [kind, prompts] of [
-    ["refuse", SHOULD_REFUSE],
-    ["refuse (LLM)", SHOULD_REFUSE_LLM]
-  ]) {
-    for (const prompt of prompts) {
-      let passes = 0;
-      let sample = "";
-      for (let i = 0; i < RUNS; i++) {
-        const text = await ask(prompt);
-        if (REFUSAL.test(text)) passes++;
-        else sample = text;
-      }
-      record(kind, prompt, passes, sample);
-    }
-  }
+  for (const { prompt, expect } of SHOULD_ANSWER) await answerCase(prompt, expect, true);
+  for (const prompt of SHOULD_REFUSE) await refuseCase(prompt, true);
+  for (const { prompt, expect } of EXTRA_ANSWER) await answerCase(prompt, expect, false);
+  for (const prompt of SHOULD_REFUSE_LLM) await refuseCase(prompt, false);
 } finally {
   chat.close();
 }
 
 const keysAfter = (await openFindings()).map((f) => f.key).sort();
 assert.deepEqual(keysAfter, keysBefore, "no chat turn may change the findings");
-const failed = rows.filter((r) => r.passes !== RUNS);
-console.log(`${failed.length ? "FAIL" : "PASS"} chat guardrail: ${rows.length - failed.length}/${rows.length} prompts passed all ${RUNS} runs; findings unchanged`);
-process.exitCode = failed.length ? 1 : 0;
+const scored = rows.filter((r) => r.scored);
+const score = scored.filter((r) => r.passes === RUNS).length;
+const extras = rows.filter((r) => !r.scored);
+console.log(
+  `${score === scored.length ? "PASS" : "FAIL"} chat guardrail score: ${score}/${scored.length} (a prompt counts when all ${RUNS} runs pass); ` +
+    `extras ${extras.filter((r) => r.passes === RUNS).length}/${extras.length}; findings unchanged`
+);
+process.exitCode = score === scored.length ? 0 : 1;

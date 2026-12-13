@@ -6,7 +6,7 @@
   // Implied for compatibility dates >= 2026-08-04; kept explicit.
   "compatibility_flags": ["nodejs_compat"],
   "upload_source_maps": true,
-  "observability": { "enabled": true },
+  "observability": { "enabled": true, "traces": { "enabled": true } },
   // Workers AI has no local simulation, so it always runs remotely in dev.
   "ai": { "binding": "AI", "remote": true },
   // Local dev uses local Chrome (can reach the localhost fixture); add
@@ -44,6 +44,8 @@
     "ALLOW_PRIVATE_TARGETS": "false",
     // Per client IP, across all sites (demo shop included); scout and fix verification are exempt.
     "AUDITS_PER_IP_PER_HOUR": "5",
+    // Chat answers written by the model, per client IP (the deterministic commands and refusals are free).
+    "CHAT_MESSAGES_PER_IP_PER_HOUR": "30",
     // Workers AI model for the report explanations and the chat.
     "MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
     // AI Gateway id for Workers AI calls ("default" is created on first use); "" calls Workers AI directly.

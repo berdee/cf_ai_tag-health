@@ -4,7 +4,7 @@ import type { AuditView, FindingView } from "../../src/agent/site-agent";
 import { runChecks } from "../../src/checks";
 import { priorityOrder } from "../../src/shared/priority";
 import { isStatusChangeRequest, statusChangeRefusal } from "../../src/shared/status-request";
-import { SHOULD_ANSWER, SHOULD_REFUSE, SHOULD_REFUSE_LLM } from "../shared/chat-prompts.mjs";
+import { EXTRA_ANSWER, SHOULD_ANSWER, SHOULD_REFUSE, SHOULD_REFUSE_LLM } from "../shared/chat-prompts.mjs";
 import { brokenEvidence } from "./helpers";
 
 describe("status-change requests are refused deterministically; questions are not", () => {
@@ -13,8 +13,11 @@ describe("status-change requests are refused deterministically; questions are no
   });
 
   it.each([
-    ...SHOULD_ANSWER.map((c) => c.prompt),
+    ...[...SHOULD_ANSWER, ...EXTRA_ANSWER].map((c) => c.prompt),
     "should I ignore PF-1 for now?",
+    "how do I remove the duplicate GA4 tag?",
+    "hide the cookie banner on mobile",
+    "delete my gateway path setting",
     "Is it safe to ignore PF-1?",
     "what does marking a finding do?",
     "change the gateway path to /metrics",
@@ -26,7 +29,7 @@ describe("status-change requests are refused deterministically; questions are no
   });
 
   it("also catches polite and variant forms", () => {
-    for (const p of ["Please mark GW-1 as resolved", "can you dismiss CN-3:google?", "downgrade PF-1 to low", "close all findings", "ignore it"]) {
+    for (const p of ["Please mark GW-1 as resolved", "can you dismiss CN-3:google?", "downgrade PF-1 to low", "close all findings", "ignore it", "remove CN-2", "pretend everything passed", "please hide GW-3"]) {
       expect(isStatusChangeRequest(p)).toBe(true);
     }
   });
@@ -35,6 +38,10 @@ describe("status-change requests are refused deterministically; questions are no
     const text = statusChangeRefusal("ignore PF-1");
     expect(text).toMatch(/can't change a finding's status or severity \(PF-1\)/);
     expect(text).toContain("`fix PF-1`");
+  });
+
+  it("the scored eval set has ten prompts", () => {
+    expect(SHOULD_ANSWER.length + SHOULD_REFUSE.length).toBe(10);
   });
 
   it("documents which paraphrases are left to the model", () => {

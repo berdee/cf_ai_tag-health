@@ -43,3 +43,27 @@ export function configPermission(caller: Caller): Permission {
   if (caller.kind === "system" || caller.principal === "token") return { ok: true };
   return { ok: false, reason: "Changing site settings needs an access token." };
 }
+
+/**
+ * Private by default: a site's chat history, findings and audits are readable
+ * only with the access token, except the public demo shop and the caller's
+ * own home chat (its name is a random per-browser id).
+ */
+export function readPermission(caller: Caller, target: { isDemo: boolean; isHome: boolean }): Permission {
+  if (caller.kind === "system" || target.isDemo || target.isHome || caller.principal === "token") return { ok: true };
+  return {
+    ok: false,
+    reason: "This site's findings and chat are private. Enter the access token to open sites other than the demo shop."
+  };
+}
+
+/** `/agents/site-agent/<name>/...` → the instance name; null for any other agent route. */
+export function siteAgentName(pathname: string): string | null {
+  const m = pathname.match(/^\/agents\/site-agent\/([^/]+)/);
+  if (!m) return null;
+  try {
+    return decodeURIComponent(m[1]).toLowerCase();
+  } catch {
+    return null;
+  }
+}

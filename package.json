@@ -12,7 +12,7 @@
     "types": "wrangler types env.d.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:e2e": "node test/e2e/clean-mode.mjs && node test/e2e/broken-mode.mjs && node test/e2e/fix-loop.mjs && node test/e2e/mcp.mjs && node test/e2e/chat-guardrail.mjs",
+    "test:e2e": "node test/e2e/clean-mode.mjs && node test/e2e/broken-mode.mjs && node test/e2e/fix-loop.mjs && node test/e2e/mcp.mjs && node test/e2e/privacy.mjs && node test/e2e/chat-guardrail.mjs",
     "record:evidence": "node scripts/record-evidence.mjs"
   },
   "dependencies": {

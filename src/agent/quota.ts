@@ -16,6 +16,8 @@ export class AuditQuota extends DurableObject<Env> {
       );
       ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS client_audits (client TEXT NOT NULL, t INTEGER NOT NULL)");
       ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS client_audits_client_t ON client_audits (client, t)");
+      ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS client_chats (client TEXT NOT NULL, t INTEGER NOT NULL)");
+      ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS client_chats_client_t ON client_chats (client, t)");
     });
   }
 
@@ -42,14 +44,23 @@ export class AuditQuota extends DurableObject<Env> {
 
   /** Atomically takes one audit from this client's rolling hourly budget. */
   consumeClient(client: string, limit: number): { allowed: boolean; retryAfterSeconds: number } {
+    return this.take("client_audits", client, limit);
+  }
+
+  /** Same for chat messages answered by the model (Workers AI neurons are a shared daily budget). */
+  consumeChat(client: string, limit: number): { allowed: boolean; retryAfterSeconds: number } {
+    return this.take("client_chats", client, limit);
+  }
+
+  private take(table: "client_audits" | "client_chats", client: string, limit: number) {
     const now = Date.now();
-    this.ctx.storage.sql.exec("DELETE FROM client_audits WHERE t <= ?", now - HOUR_MS);
+    this.ctx.storage.sql.exec(`DELETE FROM ${table} WHERE t <= ?`, now - HOUR_MS);
     const times = this.ctx.storage.sql
-      .exec<{ t: number }>("SELECT t FROM client_audits WHERE client = ?", client)
+      .exec<{ t: number }>(`SELECT t FROM ${table} WHERE client = ?`, client)
       .toArray()
       .map((r) => r.t);
     const decision = rollingWindow(times, now, limit);
-    if (decision.allowed) this.ctx.storage.sql.exec("INSERT INTO client_audits (client, t) VALUES (?, ?)", client, now);
+    if (decision.allowed) this.ctx.storage.sql.exec(`INSERT INTO ${table} (client, t) VALUES (?, ?)`, client, now);
     return decision;
   }
 }

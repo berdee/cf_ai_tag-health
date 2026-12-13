@@ -8,3 +8,4 @@ AUDIT_ACCESS_TOKEN=dev-access-token
 # Local e2e runs many audits from one IP.
 AUDITS_PER_IP_PER_HOUR=1000
 DAILY_AUDIT_CAP=1000
+CHAT_MESSAGES_PER_IP_PER_HOUR=1000

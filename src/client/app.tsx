@@ -4,8 +4,9 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Streamdown } from "streamdown";
 import type { FindingView, SiteAgent, SiteState } from "../agent/site-agent";
 import type { SiteConfig } from "../shared/evidence";
+import { APPLY_FIX_TOOL, applyFixLine } from "../shared/approval";
 import { explanationSourceLabel } from "../shared/model-label";
-import { HOME_SITE, siteKey } from "../shared/site";
+import { isHomeName, newHomeName, siteKey } from "../shared/site";
 
 const AUDIT_COMMAND = /^\s*\/?audit\s+(\S+)/i;
 
@@ -27,19 +28,49 @@ function readToken(): string {
   }
 }
 
+const HOME_KEY = "tag-health-home";
+
+/** This browser's own home chat instance (random id, kept in localStorage). */
+function readHomeName(): string {
+  try {
+    const saved = localStorage.getItem(HOME_KEY);
+    if (saved && isHomeName(saved)) return saved;
+    const name = newHomeName();
+    localStorage.setItem(HOME_KEY, name);
+    return name;
+  } catch {
+    return newHomeName();
+  }
+}
+
+async function wsTicket(token: string): Promise<Record<string, string>> {
+  const res = await fetch("/api/ticket", { method: "POST", headers: { authorization: `Bearer ${token}` } });
+  if (!res.ok) return {};
+  return { ticket: ((await res.json()) as { ticket: string }).ticket };
+}
+
 function readSiteFromUrl(): string | null {
   return siteKey(new URLSearchParams(location.search).get("site") ?? "");
 }
 
 export default function App() {
   // The app root is a site-less home chat; "?site=<host>" opens that site's agent.
-  const [site, setSite] = useState<string>(() => readSiteFromUrl() ?? HOME_SITE);
-  const [draftSite, setDraftSite] = useState(site === HOME_SITE ? "" : site);
+  const [home] = useState(readHomeName);
+  const [site, setSite] = useState<string>(() => readSiteFromUrl() ?? home);
+  const [draftSite, setDraftSite] = useState(isHomeName(site) ? "" : site);
   // A chat message typed on another site's page ("audit <other-url>") that
   // should be sent once the target site's agent is connected.
   const [pending, setPending] = useState<string | null>(null);
   const [fixture, setFixture] = useState<{ fixtureOrigin: string; fixtureHost: string } | null>(null);
   const [token, setToken] = useState(readToken);
+  const [principal, setPrincipal] = useState<"token" | "anon" | null>(null);
+
+  useEffect(() => {
+    fetch("/api/whoami", token ? { headers: { authorization: `Bearer ${token}` } } : undefined)
+      .then((r) => r.json() as Promise<{ principal: "token" | "anon" }>)
+      .then((w) => setPrincipal(w.principal))
+      .catch(() => setPrincipal(null));
+  }, [token]);
 
   useEffect(() => {
     fetch("/api/config")
@@ -49,8 +80,8 @@ export default function App() {
   }, []);
 
   function openSite(key: string, message?: string) {
-    history.replaceState(null, "", key === HOME_SITE ? location.pathname : `?site=${encodeURIComponent(key)}`);
-    setDraftSite(key === HOME_SITE ? "" : key);
+    history.replaceState(null, "", isHomeName(key) ? location.pathname : `?site=${encodeURIComponent(key)}`);
+    setDraftSite(isHomeName(key) ? "" : key);
     setPending(message ?? null);
     setSite(key);
   }
@@ -66,7 +97,7 @@ export default function App() {
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-200 py-4 dark:border-stone-800">
         <div>
           <h1 className="text-lg font-semibold">
-            <button onClick={() => openSite(HOME_SITE)} className="hover:text-orange-700">
+            <button onClick={() => openSite(home)} className="hover:text-orange-700">
               Tag Health Agent
             </button>
           </h1>
@@ -75,7 +106,7 @@ export default function App() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <AccessToken token={token} onChange={setToken} />
+          <AccessToken token={token} principal={principal} onChange={setToken} />
           <form onSubmit={switchSite} className="flex gap-2">
             <input
               value={draftSite}
@@ -88,7 +119,11 @@ export default function App() {
           </form>
         </div>
       </header>
-      {/* Remount per site (and token) so each SiteAgent connection carries the right identity. */}
+      {/* Private by default: other sites need the token (the server refuses the connection too). */}
+      {!isHomeName(site) && site !== fixture?.fixtureHost && principal === "anon" ? (
+        <Locked site={site} onDemo={fixture ? () => openSite(fixture.fixtureHost) : undefined} />
+      ) : (
+      /* Remount per site (and token) so each SiteAgent connection carries the right identity. */
       <Workspace
         key={`${site}|${token}`}
         site={site}
@@ -98,21 +133,23 @@ export default function App() {
         onPendingSent={() => setPending(null)}
         onOtherSite={openSite}
       />
+      )}
     </div>
   );
 }
 
 /** Optional access token: needed to audit sites other than the demo shop. Sent as ?token= on the WebSocket. */
-function AccessToken({ token, onChange }: { token: string; onChange: (token: string) => void }) {
+function AccessToken({
+  token,
+  principal,
+  onChange
+}: {
+  token: string;
+  principal: "token" | "anon" | null;
+  onChange: (token: string) => void;
+}) {
   const [draft, setDraft] = useState(token);
-  const [status, setStatus] = useState<string | null>(null);
-
-  useEffect(() => {
-    fetch("/api/whoami", token ? { headers: { authorization: `Bearer ${token}` } } : undefined)
-      .then((r) => r.json() as Promise<{ principal: "token" | "anon" }>)
-      .then((w) => setStatus(w.principal === "token" ? "✓ token" : token ? "✗ invalid token" : "demo shop only"))
-      .catch(() => setStatus(null));
-  }, [token]);
+  const status = principal === null ? null : principal === "token" ? "✓ token" : token ? "✗ invalid token" : "demo shop only";
 
   function save(e: FormEvent) {
     e.preventDefault();
@@ -141,6 +178,23 @@ function AccessToken({ token, onChange }: { token: string; onChange: (token: str
   );
 }
 
+function Locked({ site, onDemo }: { site: string; onDemo?: () => void }) {
+  return (
+    <div className="mx-auto mt-12 max-w-md space-y-3 rounded-lg border border-stone-200 p-6 text-sm dark:border-stone-800">
+      <h2 className="font-semibold">{site} is private</h2>
+      <p className="text-stone-600 dark:text-stone-400">
+        A site's findings and chat history are only visible with the access token. Enter it under <em>Access token</em> at
+        the top of the page.
+      </p>
+      {onDemo && (
+        <button onClick={onDemo} className="rounded-md bg-orange-600 px-3 py-1.5 font-medium text-white hover:bg-orange-700">
+          Open the demo shop instead
+        </button>
+      )}
+    </div>
+  );
+}
+
 function Workspace({
   site,
   token,
@@ -154,13 +208,16 @@ function Workspace({
   fixture: { fixtureOrigin: string; fixtureHost: string } | null;
   pending: string | null;
   onPendingSent: () => void;
-  onOtherSite: (site: string, message: string) => void;
+  onOtherSite: (site: string, message?: string) => void;
 }) {
   const [state, setState] = useState<SiteState | undefined>();
   const agent = useAgent<SiteAgent, SiteState>({
     agent: "SiteAgent",
     name: site,
-    query: token ? { token } : undefined,
+    // The token itself never goes in the WebSocket URL (URLs are logged): a short-lived ticket does.
+    query: token ? () => wsTicket(token) : undefined,
+    queryDeps: [token],
+    cacheTtl: 4 * 60_000,
     onStateUpdate: setState
   });
   const chat = useAgentChat({ agent });
@@ -204,12 +261,12 @@ function Workspace({
     setAuditError(null);
     const result = await agent.call("resetDemo", []);
     if (!result.ok) setAuditError(result.error ?? "Reset failed");
-    else setNotice("Demo shop reset: every bug is back. Press Audit to see them.");
+    else setNotice("Demo shop reset: every bug is back. Press Re-run audit to see them.");
   }
 
   const running = state?.audit?.status === "running";
 
-  if (site === HOME_SITE) {
+  if (isHomeName(site)) {
     return (
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
         <Chat site={site} chat={chat} onOtherSite={onOtherSite} />
@@ -221,11 +278,14 @@ function Workspace({
           </p>
           {fixture && (
             <button
-              onClick={() => onOtherSite(fixture.fixtureHost, `audit ${fixture.fixtureOrigin}/`)}
+              onClick={() => onOtherSite(fixture.fixtureHost)}
               className="w-full rounded-md bg-orange-600 px-3 py-2 font-medium text-white hover:bg-orange-700"
             >
               Try the demo shop (deliberately broken)
             </button>
+          )}
+          {fixture && (
+            <p className="text-xs text-stone-500">Opens its latest saved audit straight away; no new audit is started.</p>
           )}
         </aside>
       </div>
@@ -246,12 +306,18 @@ function Workspace({
             disabled={running}
             className="rounded-md bg-orange-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-orange-700 disabled:opacity-50"
           >
-            {running ? "Auditing…" : "Audit"}
+            {running ? "Auditing…" : state?.audit ? "Re-run audit" : "Run first audit"}
           </button>
         </div>
         {auditError && <p className="rounded-md bg-red-50 p-2 text-xs text-red-800 dark:bg-red-950/40 dark:text-red-200">{auditError}</p>}
         {notice && <p className="rounded-md bg-stone-100 p-2 text-xs text-stone-700 dark:bg-stone-900 dark:text-stone-300">{notice}</p>}
         <AuditStatus state={state} />
+        {state?.isFixture && state.demoRefresh && (
+          <p className="text-xs text-stone-500">
+            Demo shop: the saved audit is shown without running anything; it is reset and re-audited automatically every
+            day (next {new Date(state.demoRefresh).toLocaleString()}).
+          </p>
+        )}
         {state && (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
             <label className="flex items-center gap-1">
@@ -284,7 +350,7 @@ function Workspace({
 
 function AuditStatus({ state }: { state: SiteState | undefined }) {
   const audit = state?.audit;
-  if (!audit) return <p className="text-xs text-stone-500">No audits yet. Press Audit or type "audit &lt;url&gt;".</p>;
+  if (!audit) return <p className="text-xs text-stone-500">No audits yet. Press Run first audit or type "audit &lt;url&gt;".</p>;
   const when = new Date(audit.finishedAt ?? audit.startedAt).toLocaleString();
   if (audit.status === "running") {
     const pct = Math.round((audit.progress?.percent ?? 0) * 100);
@@ -451,7 +517,7 @@ function Chat({
 }: {
   site: string;
   chat: ReturnType<typeof useAgentChat>;
-  onOtherSite: (site: string, message: string) => void;
+  onOtherSite: (site: string, message?: string) => void;
 }) {
   const { messages, sendMessage, clearHistory, addToolApprovalResponse, status, stop } = chat;
   const [input, setInput] = useState("");
@@ -482,7 +548,7 @@ function Chat({
       <main className="flex-1 space-y-4 overflow-y-auto py-4">
         {messages.length === 0 && (
           <div className="rounded-lg border border-dashed border-stone-300 p-6 text-sm text-stone-500 dark:border-stone-700">
-            {site === HOME_SITE ? (
+            {isHomeName(site) ? (
               <>
                 Is your measurement actually working? Type <code>audit https://your-site.com</code> to check tag
                 gateway, Zaraz, consent and vendor payloads, or ask what Tag Health checks.
@@ -543,6 +609,14 @@ function Chat({
                     </div>
                   );
                 }
+                if (toolName === APPLY_FIX_TOOL) {
+                  const line = applyFixLine(part);
+                  return line ? (
+                    <p key={part.toolCallId} className="rounded-md bg-stone-100 px-3 py-2 text-xs dark:bg-stone-900">
+                      <span className="font-mono">apply_fix</span> · {line}
+                    </p>
+                  ) : null;
+                }
                 return (
                   <details key={part.toolCallId} className="rounded-md bg-stone-100 px-3 py-2 dark:bg-stone-900">
                     <summary className="cursor-pointer font-mono text-xs">
@@ -563,7 +637,7 @@ function Chat({
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder={site === HOME_SITE ? "audit https://your-site.com — or ask a question" : `audit ${site} — or ask about the findings`}
+          placeholder={isHomeName(site) ? "audit https://your-site.com — or ask a question" : `audit ${site} — or ask about the findings`}
           className="flex-1 rounded-md border border-stone-300 bg-white px-3 py-2 text-sm dark:border-stone-700 dark:bg-stone-900"
         />
         {busy ? (

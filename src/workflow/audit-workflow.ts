@@ -1,9 +1,12 @@
+import { NonRetryableError } from "cloudflare:workflows";
 import { AgentWorkflow, type AgentWorkflowEvent, type AgentWorkflowStep } from "agents/workflows";
 import { explainFinding } from "../agent/explain";
 import type { SiteAgent } from "../agent/site-agent";
 import { type CheckResult, runChecks } from "../checks";
 import type { AuditEvidence, SiteConfig } from "../shared/evidence";
 import { collectEvidence } from "./render";
+
+const MAX_STEP_JSON = 900_000;
 
 export type AuditParams = { auditId: string; target: string; config: SiteConfig };
 
@@ -22,7 +25,12 @@ export class AuditWorkflow extends AgentWorkflow<SiteAgent, AuditParams> {
     const evidenceJson = await step.do(
       "render_sessions",
       { retries: { limit: 2, delay: "5 seconds", backoff: "linear" }, timeout: "4 minutes" },
-      async () => JSON.stringify(await collectEvidence(this.env.BROWSER, target, config))
+      async () => {
+        const json = JSON.stringify(await collectEvidence(this.env.BROWSER, target, config));
+        // A step result over 1 MiB fails the step on every retry; say why instead.
+        if (json.length > MAX_STEP_JSON) throw new NonRetryableError(`Evidence too large (${json.length} bytes): the page made too many tracking requests to store.`);
+        return json;
+      }
     );
     const evidence = JSON.parse(evidenceJson) as AuditEvidence;
 
@@ -46,7 +54,8 @@ export class AuditWorkflow extends AgentWorkflow<SiteAgent, AuditParams> {
         return explained.length;
       });
     } catch (err) {
-      console.warn("llm_report failed; findings keep no explanation", err);
+      // Findings keep no explanation; the UI shows the fix guide instead.
+      console.warn(JSON.stringify({ event: "llm_report", ok: false, auditId, error: String(err).slice(0, 300) }));
     }
 
     await step.reportComplete({ auditId });

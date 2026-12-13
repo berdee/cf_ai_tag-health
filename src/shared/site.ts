@@ -13,5 +13,17 @@ export function siteKey(input: string): string | null {
   }
 }
 
-/** Agent instance behind the app root: a site-less chat that routes "audit <url>" to the site's agent. */
-export const HOME_SITE = "home";
+/**
+ * Agent instances behind the app root: a site-less chat that routes
+ * "audit <url>" to the site's agent. One per browser ("home-<random id>"),
+ * so visitors never see each other's home chat.
+ */
+export const HOME_PREFIX = "home-";
+
+export function isHomeName(name: string): boolean {
+  return /^home-[a-z0-9]{16,64}$/.test(name);
+}
+
+export function newHomeName(): string {
+  return `${HOME_PREFIX}${crypto.randomUUID().replaceAll("-", "")}`;
+}

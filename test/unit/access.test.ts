@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { auditPermission, callerFromHeaders, configPermission, webhookPermission } from "../../src/shared/access";
+import { auditPermission, callerFromHeaders, configPermission, readPermission, siteAgentName, webhookPermission } from "../../src/shared/access";
+import { isHomeName, newHomeName } from "../../src/shared/site";
 import { HOUR_MS, dailyCap, rollingWindow } from "../../src/shared/rate-limit";
 
 const anon = { kind: "user" as const, principal: "anon" as const, client: "c1" };
@@ -64,5 +65,42 @@ describe("daily cap with a demo-shop reserve", () => {
     expect(dailyCap({ demo: 46, other: 4 }, "demo", cap, reserve).allowed).toBe(false);
     expect(dailyCap({ demo: 46, other: 3 }, "other", cap, reserve).allowed).toBe(true);
     expect(dailyCap({ demo: 47, other: 3 }, "other", cap, reserve).allowed).toBe(false);
+  });
+});
+
+describe("private by default (reading a site)", () => {
+  const demo = { isDemo: true, isHome: false };
+  const other = { isDemo: false, isHome: false };
+  const home = { isDemo: false, isHome: true };
+
+  it("anonymous visitors can read only the demo shop and their own home chat", () => {
+    expect(readPermission(anon, demo).ok).toBe(true);
+    expect(readPermission(anon, home).ok).toBe(true);
+    const denied = readPermission(anon, other);
+    expect(denied.ok).toBe(false);
+    if (!denied.ok) expect(denied.reason).toMatch(/private/);
+  });
+
+  it("the token (and the agent itself) can read any site", () => {
+    expect(readPermission(token, other).ok).toBe(true);
+    expect(readPermission({ kind: "system" }, other).ok).toBe(true);
+  });
+
+  it("extracts the SiteAgent instance from every agent route form", () => {
+    expect(siteAgentName("/agents/site-agent/shop.example.com")).toBe("shop.example.com");
+    expect(siteAgentName("/agents/site-agent/Shop.Example.com/get-messages")).toBe("shop.example.com");
+    expect(siteAgentName("/agents/site-agent/shop.example.com%3A8080/x")).toBe("shop.example.com:8080");
+    expect(siteAgentName("/agents/audit-quota/global")).toBeNull();
+    expect(siteAgentName("/agents/site-agent/")).toBeNull();
+    expect(siteAgentName("/agents/site-agent/%E0%A4%A")).toBeNull();
+  });
+
+  it("home chats are random per browser; the old shared 'home' and look-alikes are not homes", () => {
+    const a = newHomeName();
+    expect(isHomeName(a)).toBe(true);
+    expect(a).not.toBe(newHomeName());
+    expect(isHomeName("home")).toBe(false);
+    expect(isHomeName("home-shop.example.com")).toBe(false);
+    expect(isHomeName("home-short")).toBe(false);
   });
 });

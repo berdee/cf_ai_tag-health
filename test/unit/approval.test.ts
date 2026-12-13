@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { proposeFix } from "../../src/checks/fixes";
 import { pf1 } from "../../src/checks/pf-1";
-import { APPLY_FIX_TOOL, type FixRecord, FIX_APPROVAL_TTL_MS, answeredApprovals, fixtureChangeFor, gateApplyFix } from "../../src/shared/approval";
+import { APPLY_FIX_TOOL, type FixRecord, FIX_APPROVAL_TTL_MS, answeredApprovals, applyFixLine, fixtureChangeFor, gateApplyFix } from "../../src/shared/approval";
 import { brokenEvidence } from "./helpers";
 
 const now = 1_800_000_000_000;
@@ -103,5 +103,17 @@ describe("apply_fix: what it changes", () => {
     expect(fixtureChangeFor(null)).toBeNull();
     expect(fixtureChangeFor("fixture:something_else")).toBeNull();
     expect(fixtureChangeFor(proposeFix(pf1(brokenEvidence).findings[0], { isFixture: false }).applyVia)).toBeNull();
+  });
+});
+
+describe("apply_fix card", () => {
+  it("shows a one-line result instead of an empty output block", () => {
+    expect(applyFixLine({ state: "output-available", output: { applied: true, verifyAuditId: "aud_1" } })).toBe(
+      "✓ banner_cls → false on the demo shop · verifying in aud_1"
+    );
+    expect(applyFixLine({ state: "output-available", output: { applied: false, reason: "Fix expired" } })).toBe("Not applied: Fix expired");
+    expect(applyFixLine({ state: "output-denied" })).toBe("Rejected: nothing was changed.");
+    expect(applyFixLine({ state: "approval-responded", approval: { approved: true } })).toBe("Approved · applying…");
+    expect(applyFixLine({ state: "input-available" })).toBeNull();
   });
 });

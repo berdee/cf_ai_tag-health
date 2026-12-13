@@ -21,7 +21,7 @@ import {
 import { APPLY_FIX_TOOL, answeredApprovals, fixtureChangeFor, gateApplyFix } from "../shared/approval";
 import { type AuditDiff, diffAudits } from "../shared/audit-diff";
 import { type AuditEvidence, DEFAULT_SITE_CONFIG, type Json, type SiteConfig } from "../shared/evidence";
-import { HOME_SITE, siteKey } from "../shared/site";
+import { isHomeName, siteKey } from "../shared/site";
 import { type AuditRow, type AuditSummary, type AuditTrigger, type FindingRow, SiteDb } from "./db";
 import type { FindingToExplain } from "./explain";
 import { aiModel } from "./model";
@@ -47,6 +47,8 @@ const FIXTURE_SITE_CONFIG: SiteConfig = {
 const SYSTEM: Caller = { kind: "system" };
 /** Daily at 06:00 UTC. */
 const SCOUT_CRON = "0 6 * * *";
+/** Demo shop only: reset to broken mode and save a fresh audit, so "Try the demo shop" never needs one. */
+const DEMO_REFRESH_CRON = "30 5 * * *";
 /** Chat turns sent to the model (Llama 3.3 has a 24k-token window). */
 const CHAT_HISTORY_MESSAGES = 8;
 const FIX_COMMAND = /^\s*\/?(?:propose\s+)?fix\s+([a-z]{2,3}-\d+)(?::(\S+))?\s*$/i;
@@ -92,6 +94,8 @@ export interface SiteState {
   watch: { schedule: "daily" | "off"; webhook: boolean };
   /** Workers AI model id (MODEL), for the explanation labels. */
   model: string;
+  /** Demo shop only: next automatic reset + saved audit (ISO), so visitors never need to run one. */
+  demoRefresh: string | null;
   audit: AuditView | null;
   findings: FindingView[];
 }
@@ -150,6 +154,23 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
     this.db = new SiteDb(this.ctx.storage.sql);
     this.db.migrate();
     this.refreshState();
+    if (this.isFixture) await this.ensureDemoRefresh();
+  }
+
+  /** Keeps a saved demo audit available without any visitor starting one (no visitor quota). */
+  private async ensureDemoRefresh() {
+    const schedules = (await this.listSchedules()).filter((s) => s.callback === "refreshDemo");
+    if (!schedules.some((s) => s.type === "cron")) await this.schedule(DEMO_REFRESH_CRON, "refreshDemo");
+    if (!this.db.latestAudit() && !schedules.some((s) => s.type !== "cron")) await this.schedule(1, "refreshDemo");
+    this.refreshState();
+  }
+
+  /** Scheduled: put every demo bug back, then audit as the system (not a visitor). */
+  async refreshDemo() {
+    const reset = await this.fixtureAdmin("reset", { mode: "broken" });
+    if (!reset.ok) console.warn(JSON.stringify({ event: "demo_refresh", ok: false, error: reset.error }));
+    const result = await this.requestAudit(undefined, "scout", SYSTEM);
+    console.log(JSON.stringify({ event: "demo_refresh", ok: result.ok, ...(result.ok ? { auditId: result.auditId } : { error: result.error }) }));
   }
 
   /** Identity headers come from the Worker (src/server.ts), never from the client directly. */
@@ -180,7 +201,7 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
     const latest = this.db.latestAudit();
     this.setState({
       host: this.name,
-      isHome: this.name === HOME_SITE,
+      isHome: isHomeName(this.name),
       siteUrl: this.db.siteUrl(this.name) ?? (this.name === this.fixtureHost ? this.env.FIXTURE_ORIGIN : null),
       isFixture: this.name === this.fixtureHost,
       config: this.siteConfig,
@@ -189,6 +210,10 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
         return { schedule: w.cron ? "daily" : "off", webhook: Boolean(w.webhook) };
       })(),
       model: this.env.MODEL,
+      demoRefresh: (() => {
+        const next = this.getSchedules({ type: "cron" }).find((t) => t.callback === "refreshDemo");
+        return next ? new Date(next.time * 1000).toISOString() : null;
+      })(),
       audit: latest
         ? {
             id: latest.id,
@@ -217,7 +242,7 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
   /** Which checks apply (gateway path, Zaraz path, ecommerce test page). */
   @callable()
   async configureSite(patch: Partial<SiteConfig>, caller: Caller = this.currentCaller()): Promise<ConfigureResult> {
-    if (this.name === HOME_SITE) return { ok: false, error: "Open a site first." };
+    if (isHomeName(this.name)) return { ok: false, error: "Open a site first." };
     const allowed = configPermission(caller);
     if (!allowed.ok) return { ok: false, error: allowed.reason };
     const result = mergeSiteConfig(this.siteConfig, patch ?? {});
@@ -242,7 +267,7 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
     overrides: Partial<SiteConfig> = {}
   ): Promise<StartAuditResult> {
     const host = this.name;
-    if (host === HOME_SITE) return { ok: false, error: "No site selected. Type `audit https://your-site.com` to audit a site." };
+    if (isHomeName(host)) return { ok: false, error: "No site selected. Type `audit https://your-site.com` to audit a site." };
     const isFixture = this.isFixture;
     const allowed = auditPermission(caller, isFixture);
     if (!allowed.ok) return { ok: false, error: allowed.reason };
@@ -361,8 +386,14 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
     const webhook = this.db.watch(this.name).webhook;
     if (webhook) {
       const body = JSON.stringify({ site: this.name, auditId: audit.id, target: audit.target, diff });
-      await fetch(webhook, { method: "POST", headers: { "content-type": "application/json" }, body }).catch((err) =>
-        console.warn("scout webhook failed", err)
+      await fetch(webhook, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+        redirect: "manual",
+        signal: AbortSignal.timeout(10_000)
+      }).catch((err) =>
+        console.warn(JSON.stringify({ event: "scout_webhook", ok: false, site: this.name, error: String(err).slice(0, 300) }))
       );
     }
   }
@@ -375,7 +406,7 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
 
   /** Turns the daily scout on or off (chat panel, MCP watch_site). */
   async watchSite(schedule: "daily" | "off", webhook: string | null, caller: Caller): Promise<WatchResult> {
-    if (this.name === HOME_SITE) return { ok: false, error: "Open a site first." };
+    if (isHomeName(this.name)) return { ok: false, error: "Open a site first." };
     const allowed = auditPermission(caller, this.isFixture);
     if (!allowed.ok) return { ok: false, error: allowed.reason };
     if (schedule !== "daily" && schedule !== "off") return { ok: false, error: 'schedule must be "daily" or "off"' };
@@ -568,7 +599,7 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
         ? last.parts.map((p) => (p.type === "text" ? p.text : "")).join(" ").trim()
         : "";
     const command = lastText.match(AUDIT_COMMAND);
-    const fixCommand = this.name === HOME_SITE ? null : lastText.match(FIX_COMMAND);
+    const fixCommand = isHomeName(this.name) ? null : lastText.match(FIX_COMMAND);
     if (lastText && isStatusChangeRequest(lastText)) return textResponse(statusChangeRefusal(lastText));
     if (fixCommand) return this.fixProposalResponse(fixCommand[2] ? `${fixCommand[1]}:${fixCommand[2]}` : fixCommand[1]);
     if (command) {
@@ -580,7 +611,18 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
       );
     }
 
-    const isHome = this.name === HOME_SITE;
+    const caller = this.currentCaller();
+    if (caller.kind === "user") {
+      const limit = Number(this.env.CHAT_MESSAGES_PER_IP_PER_HOUR ?? "30");
+      const budget = await this.env.AUDIT_QUOTA.getByName("global").consumeChat(caller.client, limit);
+      if (!budget.allowed) {
+        return textResponse(
+          `Chat limit: ${limit} AI answers per hour from your network. Try again in ${Math.ceil(budget.retryAfterSeconds / 60)} min; the findings panel, \`fix <id>\` and Audit still work.`
+        );
+      }
+    }
+
+    const isHome = isHomeName(this.name);
     const findings = this.db.openFindings().map(toFindingView);
     const result = streamText({
       model: aiModel(this.env, "chat"),

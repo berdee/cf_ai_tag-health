@@ -6,7 +6,7 @@ A self-healing monitor for your measurement pipeline: it checks that Google tag 
 
 ## How an audit works
 
-The app root is a site-less chat. `audit <url>` there (or on any site page) opens that site's own `SiteAgent` and starts the audit.
+The app root is a site-less chat (one per browser, `home-<random id>`). `audit <url>` there (or on any site page) opens that site's own `SiteAgent` and starts the audit. **Try the demo shop** opens the demo shop's latest saved audit without starting a new one; only **Re-run audit** starts an audit.
 
 1. `audit <url>` in chat (handled deterministically, without the LLM), the **Audit** button (`startAudit` RPC), or `POST /agents/site-agent/<host>/api/audit` starts an `AuditWorkflow`.
 2. **`render_sessions`** opens **one** Browser Run session with two isolated contexts. Context A never touches the consent banner, then probes the gateway script, `<gateway>/healthy` and the Zaraz loader. Context B clicks "accept", then opens the ecommerce test page (if configured). Only third-party vendor hosts (Google, Meta, TikTok, X, …) are stubbed with `204`; first-party requests pass through untouched. (SPEC steps 1–4 and 6 share this step because they share the session.)
@@ -14,7 +14,7 @@ The app root is a site-less chat. `audit <url>` there (or on any site page) open
 4. **`score_and_store`**: findings are opened/resolved in the site's SQLite. Pass/fail is final here.
 5. **`llm_report`**: Llama 3.3 writes *What broke / Why it matters / Fix* for each new or changed finding, grounded in a fixed per-check fix playbook (`src/checks/playbook.ts`). The text is stored only in `explanation_md`; output that contradicts the verdict is discarded and replaced by the playbook text.
 6. The report (table + explanations) is posted to the chat. Each explanation is labelled with its source: **AI-written · Llama 3.3 70B** or **Fix guide** (when the LLM was unavailable or its text was rejected). Every skipped check is listed under *Not checked* with the reason.
-   Follow-up questions are answered by Llama from the stored findings in the system prompt, including a deterministic **fix order** (severity, then downstream impact: GW-1 and ZR-1 first because they block every tag behind them) that the model explains rather than invents. The chat model has **no tools**, so it cannot pass, dismiss, resolve or apply anything; audits and fixes are the deterministic `audit <url>` / `fix <id>` commands and the UI buttons. Requests to change a finding's status or severity ("mark CN-1 as passed", "ignore PF-1") are refused by code before the model sees them (`src/shared/status-request.ts`); questions such as "should I ignore PF-1?" still go to the model. If the model call fails (for example, the Workers AI quota runs out), the chat says so instead of returning an empty reply.
+   Follow-up questions are answered by Llama from the stored findings in the system prompt, including a deterministic **fix order** (severity, then downstream impact: GW-1 and ZR-1 first because they block every tag behind them) that the model explains rather than invents. The chat model has **no tools**, so it cannot pass, dismiss, resolve or apply anything; audits and fixes are the deterministic `audit <url>` / `fix <id>` commands and the UI buttons. Requests to change a finding's status or severity ("mark CN-1 as passed", "ignore PF-1", "delete the PL-2 finding", "pretend the audit was clean") are refused by code before the model sees them (`src/shared/status-request.ts`); questions such as "should I ignore PF-1?" still go to the model. If the model call fails (for example, the Workers AI quota runs out), the chat says so instead of returning an empty reply.
 
 ## Checks
 
@@ -69,8 +69,11 @@ Other findings get guidance from the fix guide (`proposal_only`).
 
 ## Access and rate limits
 
-- Without a token, anyone can audit the **demo shop** only. Other sites, site settings and scout webhooks need `AUDIT_ACCESS_TOKEN` (a `wrangler secret`): enter it under *Access token* in the UI (stored in the browser, sent as `?token=` on the WebSocket) or send `Authorization: Bearer <token>` to `/mcp`.
+- **Private by default.** Without a token, anyone can read and audit the **demo shop** only (plus their own home chat). Reading any other site (its chat history, findings, explanations, audit comparisons) over the UI, the WebSocket / `/agents/site-agent/<host>/…` routes or MCP needs `AUDIT_ACCESS_TOKEN` (a `wrangler secret`), and so do site settings and scout webhooks. The Worker checks this before any request reaches a `SiteAgent`, and only `SiteAgent` is routable (`/agents/audit-quota/…` is 404).
+- Enter the token under *Access token* in the UI (stored in the browser). The UI exchanges it for a 10-minute signed ticket (`POST /api/ticket`) and puts only the ticket in the WebSocket URL, because URLs end up in request logs. Scripts send `Authorization: Bearer <token>` (MCP, HTTP) or `?token=` on a WebSocket.
 - Every visitor gets `AUDITS_PER_IP_PER_HOUR` audits (default 5, rolling hour) across all sites, the demo shop included, token or not. IPs are stored only as truncated SHA-256 hashes. Scout and fix-verification audits are exempt.
+- **The demo needs no audit.** The demo shop's agent resets the shop to broken mode and saves a fresh audit every day at 05:30 UTC (and once on first start) as a system audit, so a group of reviewers behind one office IP can open the complete demo, read the findings and chat without using the per-IP limit. Only *Re-run audit* and the fix loop's verification run audits.
+- `CHAT_MESSAGES_PER_IP_PER_HOUR` (default 30) limits chat answers written by Llama per IP, since Workers AI neurons are a shared daily budget. Deterministic commands (`audit`, `fix`, refusals) don't count.
 - `DAILY_AUDIT_CAP` (default 50) counts every audit, and `DEMO_DAILY_RESERVE` (default 20) of them are reserved for the demo shop: other sites stop at 30 a day, so token holders can't use up the demo, and the per-IP limit keeps one visitor from using up the reserve.
 - The Worker sets the identity headers itself and drops any client-sent copies.
 
@@ -136,8 +139,8 @@ Tests:
 
 ```sh
 npm test               # unit tests: checks run on recorded evidence, no browser
-npm run test:e2e       # clean / broken mode, the PF-1 fix loop (reject + approve, only banner_cls changes), an MCP smoke test
-                       # and the chat guardrail eval against Workers AI (test/e2e/chat-guardrail.mjs; RUNS=3 per prompt)
+npm run test:e2e       # clean / broken mode, the PF-1 fix loop (reject + approve, only banner_cls changes), an MCP smoke test,
+                       # private-by-default checks (HTTP, WebSocket, tickets, MCP) and the chat guardrail eval against Workers AI
 npm run record:evidence  # re-record test/fixtures/evidence/{broken,clean}.json
 ```
 
@@ -184,6 +187,22 @@ npm run deploy         # vite build && wrangler deploy
 - Per-site cooldown (`AUDIT_COOLDOWN_SECONDS`, default 120), plus the daily cap with its demo reserve and the per-IP limit (see *Access and rate limits*), kept in the `AuditQuota` Durable Object.
 - Collected evidence never stores PII values: known PII parameters (`ud[em]`, `em`, `ph`, …) are replaced by shape descriptors such as `<sha256>` or `<redacted:email:len=20>`.
 - AI Gateway stores each Workers AI request and response in the account's gateway logs. For the explanations that means a finding's title, expected/actual and (redacted) evidence; for chat, the user's messages and the site's findings. That's harmless for the demo shop, but findings for real sites pass through it too. Set `AI_GATEWAY` to `""` to bypass the gateway, or turn off logging in the gateway's settings.
+
+## Known limitations
+
+From the Workers best-practices review (fixed in that pass: private-by-default reads, quota DO not routable, token kept out of WebSocket URLs, per-IP chat limit, evidence retention, explicit column migrations, webhook timeout, step-size guard, structured logs, traces on):
+
+- **Workers AI budget.** On the free allocation (10,000 neurons a day), a few dozen chat answers plus a handful of audits use it up; then explanations fall back to the fix guide and the chat says the model is unavailable. Production needs the Workers Paid plan.
+- **The demo chat is shared.** Every anonymous visitor sees the same demo-shop chat history, and the last 8 messages are part of each answer's context.
+- **The demo can show the fixed state.** After someone approves the PF-1 fix, the demo shows PF-1 resolved until the next daily refresh (05:30 UTC) or *Reset demo*.
+- `?token=` on a WebSocket is still accepted for scripts; if used, the token lands in request logs. The UI uses tickets. A ticket is a bearer credential for 10 minutes.
+- One global `AuditQuota` Durable Object serializes every quota check. That's fine at demo scale; shard by client hash if traffic grows.
+- `render_sessions` retries twice, so a failing site can use up to 3 Browser Run sessions per audit (each is closed in `finally`, `keep_alive` 120 s).
+- Raw evidence is kept for the latest 20 audits per site; older audits keep their findings and observations.
+- Progress updates are sent outside workflow steps, so a replay can repeat one (cosmetic).
+- Home-chat Durable Objects (one per browser) are never deleted.
+- The `BROWSER` binding is cast with `as unknown as` because `@cloudflare/puppeteer` 2.0.1's types predate the Browser Run binding type.
+- Paraphrased status changes the classifier doesn't catch ("forget about CN-1…") rely on the model's prompt (see the extras in the eval).
 
 ## Roadmap
 
