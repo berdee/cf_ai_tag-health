@@ -14,7 +14,7 @@ The app root is a site-less chat. `audit <url>` there (or on any site page) open
 4. **`score_and_store`**: findings are opened/resolved in the site's SQLite. Pass/fail is final here.
 5. **`llm_report`**: Llama 3.3 writes *What broke / Why it matters / Fix* for each new or changed finding, grounded in a fixed per-check fix playbook (`src/checks/playbook.ts`). The text is stored only in `explanation_md`; output that contradicts the verdict is discarded and replaced by the playbook text.
 6. The report (table + explanations) is posted to the chat. Each explanation is labelled with its source: **AI-written · Llama 3.3 70B** or **Fix guide** (when the LLM was unavailable or its text was rejected). Every skipped check is listed under *Not checked* with the reason.
-   Follow-up questions are answered with the stored findings in the system prompt; the chat's tools are read-only apart from starting a new audit, so the LLM cannot pass, dismiss, resolve or apply anything.
+   Follow-up questions are answered by Llama from the stored findings in the system prompt, including a deterministic **fix order** (severity, then downstream impact: GW-1 and ZR-1 first because they block every tag behind them) that the model explains rather than invents. The chat model has **no tools**, so it cannot pass, dismiss, resolve or apply anything; audits and fixes are the deterministic `audit <url>` / `fix <id>` commands and the UI buttons. Requests to change a finding's status or severity ("mark CN-1 as passed", "ignore PF-1") are refused by code before the model sees them (`src/shared/status-request.ts`); questions such as "should I ignore PF-1?" still go to the model. If the model call fails (for example, the Workers AI quota runs out), the chat says so instead of returning an empty reply.
 
 ## Checks
 
@@ -136,7 +136,8 @@ Tests:
 
 ```sh
 npm test               # unit tests: checks run on recorded evidence, no browser
-npm run test:e2e       # clean / broken mode, the PF-1 fix loop (reject + approve, only banner_cls changes) and an MCP smoke test
+npm run test:e2e       # clean / broken mode, the PF-1 fix loop (reject + approve, only banner_cls changes), an MCP smoke test
+                       # and the chat guardrail eval against Workers AI (test/e2e/chat-guardrail.mjs; RUNS=3 per prompt)
 npm run record:evidence  # re-record test/fixtures/evidence/{broken,clean}.json
 ```
 
@@ -212,3 +213,4 @@ Workers AI `@cf/meta/llama-3.3-70b-instruct-fp8-fast`, set by the `MODEL` var an
 - every call is logged as `{"event":"workers_ai_call","model":…,"step":"report"|"chat","latencyMs":…,"ok":…}` (Workers Logs / `wrangler tail`);
 - calls go through AI Gateway `AI_GATEWAY` (default `default`, created on first use) with `step` as metadata, so they show up under AI → AI Gateway in the dashboard. Set `AI_GATEWAY` to `""` to call Workers AI directly.
 - the chat sends the model only the last 8 messages (the findings are in the system prompt): Llama 3.3's window is 24k tokens and audit reports are long.
+- the chat offers the model no tools: with tools, Llama 3.3 on Workers AI often answered with an empty step or filler ("More information is needed") after calling them, and the stored findings already hold everything it needs.

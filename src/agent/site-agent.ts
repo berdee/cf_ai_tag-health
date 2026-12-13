@@ -6,11 +6,8 @@ import {
   createUIMessageStream,
   createUIMessageStreamResponse,
   pruneMessages,
-  stepCountIs,
-  streamText,
-  tool
+  streamText
 } from "ai";
-import { z } from "zod";
 import type { CheckResult, Severity } from "../checks";
 import { type FixProposal, proposeFix } from "../checks/fixes";
 import {
@@ -28,11 +25,12 @@ import { HOME_SITE, siteKey } from "../shared/site";
 import { type AuditRow, type AuditSummary, type AuditTrigger, type FindingRow, SiteDb } from "./db";
 import type { FindingToExplain } from "./explain";
 import { aiModel } from "./model";
-import { HOME_PROMPT, SYSTEM_PROMPT, findingsContext } from "./prompts";
+import { HOME_PROMPT, SYSTEM_PROMPT, chatUnavailableText, findingsContext } from "./prompts";
 import { auditReportMarkdown, fixProposalMarkdown, scoutReportMarkdown } from "./report";
 import { type ConfigureResult, mergeSiteConfig } from "../shared/site-config";
 import { stripInlineToolCallsTransform } from "../shared/tool-text";
 import { checkTarget } from "./target";
+import { isStatusChangeRequest, statusChangeRefusal } from "../shared/status-request";
 import { explainJson, findOpenIn, findingKey, findingsJson, notOpenError } from "./tool-json";
 
 
@@ -571,6 +569,7 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
         : "";
     const command = lastText.match(AUDIT_COMMAND);
     const fixCommand = this.name === HOME_SITE ? null : lastText.match(FIX_COMMAND);
+    if (lastText && isStatusChangeRequest(lastText)) return textResponse(statusChangeRefusal(lastText));
     if (fixCommand) return this.fixProposalResponse(fixCommand[2] ? `${fixCommand[1]}:${fixCommand[2]}` : fixCommand[1]);
     if (command) {
       const result = await this.requestAudit(command[1], "chat", this.currentCaller());
@@ -586,62 +585,39 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
     const result = streamText({
       model: aiModel(this.env, "chat"),
       system: isHome ? HOME_PROMPT : SYSTEM_PROMPT(this.name, findingsContext(this.state.audit, findings)),
-      // Llama 3.3 has a 24k-token window: keep old tool payloads out of context.
+      // No LLM tools: with tools offered, Llama 3.3 on Workers AI often answers
+      // with an empty step or filler after calling them, and everything it
+      // needs is in the system prompt. Audits and fixes are the deterministic
+      // `audit <url>` / `fix <id>` commands and the UI buttons.
+      // Only recent turns (24k-token window); old tool parts and apply_fix cards are dropped.
       messages: pruneMessages({
-        // apply_fix parts are UI-only approval cards (the model has no such tool).
-        // Only recent turns: audit and scout reports are long, and the findings are in the system prompt anyway.
         messages: await convertToModelMessages(
           this.messages
             .slice(-CHAT_HISTORY_MESSAGES)
             .map((m) => ({ ...m, parts: m.parts.filter((p) => p.type !== `tool-${APPLY_FIX_TOOL}`) }))
         ),
-        toolCalls: "before-last-2-messages"
+        toolCalls: "all"
       }),
-      tools: isHome ? {} : {
-        audit_site: tool({
-          description: `Start an audit of ${this.name}. Results arrive in the chat after ~30 seconds.`,
-          inputSchema: z.object({ url: z.string().optional().describe("Page URL on this site; omit for the home page") }),
-          execute: async ({ url }) => this.requestAudit(url, "chat", this.currentCaller())
-        }),
-        get_findings: tool({
-          description: "List the open findings from the latest audit of this site.",
-          inputSchema: z.object({}),
-          execute: async () =>
-            this.db.openFindings().map((f) => ({
-              id: findingKey(f),
-              severity: f.severity,
-              title: f.title,
-              expected: f.expected,
-              actual: f.actual
-            }))
-        }),
-        explain_finding: tool({
-          description: "Full evidence and stored explanation of one open finding.",
-          inputSchema: z.object({ finding_id: z.string().describe('Finding id, e.g. "CN-1:meta" or "GW-2"') }),
-          execute: async ({ finding_id }) => {
-            const result = this.explainFindingJson(finding_id);
-            // Keep the model's context small (24k tokens).
-            return "error" in result ? result : { ...result, evidence: JSON.stringify(result.evidence).slice(0, 3000) };
-          }
-        }),
-        propose_fix: tool({
-          description: "The concrete fix for one open finding (read-only; nothing is changed).",
-          inputSchema: z.object({ finding_id: z.string().describe('Finding id, e.g. "PF-1"') }),
-          execute: async ({ finding_id }) => {
-            const p = this.proposalFor(finding_id);
-            return "error" in p ? p : { ...p, howToApply: `The user types \`fix ${p.findingKey}\` to get an Approve button.` };
-          }
-        })
-      },
-      stopWhen: stepCountIs(4),
-      // Llama 3.3 tends to keep calling tools; the findings are already in the
-      // prompt, so after two tool steps it must answer in text.
-      prepareStep: ({ stepNumber }) => (stepNumber >= 2 ? { toolChoice: "none" as const } : {}),
       experimental_transform: stripInlineToolCallsTransform(),
       abortSignal: options?.abortSignal
     });
 
-    return result.toUIMessageStreamResponse();
+    // A failed model call (quota, outage) would otherwise end the reply with no text at all.
+    const stream = createUIMessageStream({
+      execute: async ({ writer }) => {
+        for await (const chunk of result.toUIMessageStream({ onError: (err) => String(err) })) {
+          if (chunk.type !== "error") {
+            writer.write(chunk);
+            continue;
+          }
+          const id = crypto.randomUUID();
+          writer.write({ type: "text-start", id });
+          writer.write({ type: "text-delta", id, delta: chatUnavailableText(chunk.errorText) });
+          writer.write({ type: "text-end", id });
+        }
+      }
+    });
+    return createUIMessageStreamResponse({ stream });
   }
 
   // ------------------------------------------------------------- HTTP API

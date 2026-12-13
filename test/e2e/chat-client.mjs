@@ -13,6 +13,7 @@ export class ChatClient {
     this.ws.addEventListener("message", (event) => {
       const msg = JSON.parse(event.data);
       if (msg.type !== "cf_agent_use_chat_response") return;
+      if (msg.done) this.done = true;
       if (msg.body) {
         try {
           this.chunks.push(JSON.parse(msg.body));
@@ -38,9 +39,22 @@ export class ChatClient {
     });
   }
 
+  /** Resolves when the current response stream has ended. */
+  waitDone(timeoutMs = 90_000) {
+    return this.waitFor(() => this.done, timeoutMs);
+  }
+
+  /** Clears the persisted chat history, so each prompt starts fresh. */
+  async clear() {
+    await this.ready;
+    this.ws.send(JSON.stringify({ type: "cf_agent_chat_clear" }));
+    await new Promise((r) => setTimeout(r, 300));
+  }
+
   async send(text) {
     await this.ready;
     this.chunks = [];
+    this.done = false;
     this.ws.send(
       JSON.stringify({
         type: "cf_agent_use_chat_request",
@@ -60,6 +74,7 @@ export class ChatClient {
   async answer(toolCallId, approvalId, approved) {
     await this.ready;
     this.chunks = [];
+    this.done = false;
     this.ws.send(JSON.stringify({ type: "cf_agent_tool_approval", toolCallId, approvalId, approved, autoContinue: true }));
   }
 
