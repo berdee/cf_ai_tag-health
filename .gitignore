@@ -26,3 +26,5 @@ npm-debug.log*
 
 # private notes (not for the public repo)
 cloudflare-tag-health-agent-spec.md
+prompts/*.txt
+prompts/*.jsonl

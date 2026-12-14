@@ -4,7 +4,7 @@
 
 **Live demo:** [cf-ai-tag-health.berduginalex.workers.dev](https://cf-ai-tag-health.berduginalex.workers.dev/?site=cf-ai-tag-health-broken-shop.berduginalex.workers.dev) (a deliberately broken shop with one bug per check; no sign-up, no token)
 
-![30-second demo: saved audit, suggested question, fix PF-1, approve, verified](docs/demo.gif)
+![The demo shop: 12 findings with evidence, AI explanations and suggested questions in the chat](docs/demo.png)
 
 Built on Cloudflare: Agents SDK (one Durable Object per site), Workflows, Browser Run, Workers AI (Llama 3.3 70B), AI Gateway, remote MCP. Spec: [SPEC.md](./SPEC.md) · Prompts used to build it: [PROMPTS.md](./PROMPTS.md)
 
