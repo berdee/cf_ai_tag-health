@@ -9,6 +9,8 @@ import { type CapBucket, HOUR_MS, dailyCap, rollingWindow } from "../shared/rate
  */
 const today = () => new Date().toISOString().slice(0, 10);
 
+/** How long a quota refusal from Workers AI pauses AI calls before the next call re-checks. */
+const ALLOCATION_RECHECK_MS = 10 * 60_000;
 const ALLOCATION_REASON = "Workers AI's free daily allocation is used up (resets 00:00 UTC).";
 
 export type AiStatus = {
@@ -33,7 +35,9 @@ export class AuditQuota extends DurableObject<Env> {
       ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS client_audits (client TEXT NOT NULL, t INTEGER NOT NULL)");
       ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS client_audits_client_t ON client_audits (client, t)");
       ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS ai_usage (day TEXT PRIMARY KEY, neurons REAL NOT NULL)");
-      ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS ai_exhausted (day TEXT PRIMARY KEY)");
+      // Last time Workers AI refused a call for quota reasons (replaces the day-long ai_exhausted flag).
+      ctx.storage.sql.exec("DROP TABLE IF EXISTS ai_exhausted");
+      ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS ai_refused (day TEXT PRIMARY KEY, at INTEGER NOT NULL)");
       ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS chat_daily (day TEXT PRIMARY KEY, count INTEGER NOT NULL)");
       ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS client_chats (client TEXT NOT NULL, t INTEGER NOT NULL)");
       ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS client_chats_client_t ON client_chats (client, t)");
@@ -73,11 +77,15 @@ export class AuditQuota extends DurableObject<Env> {
     return neuronBudget(used, budget);
   }
 
-  /** Workers AI refused a call for quota reasons: pause AI until the next UTC day. */
+  /** Workers AI refused a call for quota reasons: pause AI calls for a while (see exhausted). */
   markExhausted() {
     const day = today();
-    this.ctx.storage.sql.exec("INSERT OR IGNORE INTO ai_exhausted (day) VALUES (?)", day);
-    this.ctx.storage.sql.exec("DELETE FROM ai_exhausted WHERE day < ?", day);
+    this.ctx.storage.sql.exec(
+      "INSERT INTO ai_refused (day, at) VALUES (?, ?) ON CONFLICT (day) DO UPDATE SET at = excluded.at",
+      day,
+      Date.now()
+    );
+    this.ctx.storage.sql.exec("DELETE FROM ai_refused WHERE day < ?", day);
   }
 
   /** Atomically takes one AI chat answer from today's global allowance. */
@@ -117,8 +125,14 @@ export class AuditQuota extends DurableObject<Env> {
     return this.ctx.storage.sql.exec<{ count: number }>("SELECT count FROM chat_daily WHERE day = ?", day).toArray()[0]?.count ?? 0;
   }
 
+  /**
+   * Paused for ALLOCATION_RECHECK_MS after Workers AI's last quota refusal, not
+   * the whole day: its reset can land a little after 00:00 UTC, and a refused
+   * call costs nothing, so the next call after the window re-checks.
+   */
   private exhausted(day: string): boolean {
-    return this.ctx.storage.sql.exec("SELECT 1 FROM ai_exhausted WHERE day = ?", day).toArray().length > 0;
+    const row = this.ctx.storage.sql.exec<{ at: number }>("SELECT at FROM ai_refused WHERE day = ?", day).toArray()[0];
+    return !!row && Date.now() - row.at < ALLOCATION_RECHECK_MS;
   }
 
   /** Adds one call's estimated neurons to today's total. */

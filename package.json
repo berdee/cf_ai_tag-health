@@ -14,7 +14,8 @@
     "test": "vitest run",
     "test:e2e": "node test/e2e/clean-mode.mjs && node test/e2e/broken-mode.mjs && node test/e2e/fix-loop.mjs && node test/e2e/mcp.mjs && node test/e2e/privacy.mjs && node test/e2e/demo-thread.mjs && node test/e2e/chat-guardrail.mjs",
     "test:free-tier": "node test/e2e/free-tier.mjs",
-    "record:evidence": "node scripts/record-evidence.mjs"
+    "record:evidence": "node scripts/record-evidence.mjs",
+    "demo:clear-chat": "node scripts/clear-demo-chat.mjs"
   },
   "dependencies": {
     "@ai-sdk/provider": "4.0.40",

@@ -30,5 +30,3 @@ export function allRuns(ev: AuditEvidence): RunEvidence[] {
   return [ev.runs.noConsent, ev.runs.consented, ...(ev.runs.ecommerce ? [ev.runs.ecommerce] : [])];
 }
 
-/** Compact request summary for evidence (no bodies; URLs are already redacted). */
-export const brief = (r: RecordedRequest) => ({ t: r.t, method: r.method, url: r.url });
