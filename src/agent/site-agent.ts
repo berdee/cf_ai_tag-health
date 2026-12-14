@@ -824,6 +824,7 @@ export class SiteAgent extends AIChatAgent<Env, SiteState> {
           writer.write({ type: "text-delta", id, delta: chatUnavailableText(chunk.errorText) });
           writer.write({ type: "text-end", id });
         }
+        if (failed) await quota.releaseChatDaily();
         if (failed || !ctx || !key) return;
         const text = (await result.text).trim();
         if (text.length > 40) await site.saveAnswer(ctx.fingerprint, key, text);

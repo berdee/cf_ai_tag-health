@@ -101,6 +101,11 @@ export class AuditQuota extends DurableObject<Env> {
     return { allowed: true };
   }
 
+  /** Gives back an answer taken by consumeChatDaily when the model call failed. */
+  releaseChatDaily() {
+    this.ctx.storage.sql.exec("UPDATE chat_daily SET count = max(count - 1, 0) WHERE day = ?", today());
+  }
+
   /** For the "AI paused" banner (/api/ai-status). */
   aiStatus(budget: number, chatCap: number): AiStatus {
     const day = today();
